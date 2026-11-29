@@ -2,9 +2,8 @@
 
 ## Reporting a problem
 
-Please **do not open a public issue** for a security problem. Use GitHub's
-[private vulnerability reporting](../../security/advisories/new) on this repository, or contact the repository owner
-privately. Include the steps to reproduce, what you expected and what happened. You will get an answer within 7 days.
+Please **do not open an issue** for a security problem. Contact the repository owner privately through their GitHub
+profile (if this repository is ever made public, GitHub's private vulnerability reporting can be switched on too). Include the steps to reproduce, what you expected and what happened. You will get an answer within 7 days.
 
 ## What is protected and how it is tested
 
