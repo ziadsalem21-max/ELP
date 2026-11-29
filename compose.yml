@@ -1,0 +1,205 @@
+name: ziad
+
+x-demo-storage: &demo-storage
+  S3_ENDPOINT: http://storage:8333
+  S3_REGION: us-east-1
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Run scripts/start-local.ps1}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Run scripts/start-local.ps1}
+  S3_PRIVATE_BUCKET: course-private
+  DEMO_MEDIA_PREFIX: demo-hls
+
+services:
+  db:
+    image: docker.io/library/postgres:18.7-alpine3.24@sha256:75dcac3dfb1cd01ca3536910bbc84128759362f8b118bf8c55b38a94f68f3b73
+    environment:
+      POSTGRES_DB: ziad
+      POSTGRES_USER: ziad
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/start-local.ps1}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks: [data]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ziad", "-d", "ziad"]
+      interval: 4s
+      timeout: 3s
+      retries: 12
+
+  storage:
+    image: docker.io/chrislusf/seaweedfs:4.53@sha256:972ba30c529dfc72a6a12ed427e94d99c7b6a6e59d97bfa52be0a849f43e2cc9
+    command: ["mini", "-dir=/data", "-ip=storage", "-ip.bind=0.0.0.0", "-admin.ui=false", "-webdav=false", "-filer.disableDirListing=true", "-master.telemetry=false"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Run scripts/start-local.ps1}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Run scripts/start-local.ps1}
+    volumes:
+      - storage:/data
+    networks: [objects]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status && nc -z 127.0.0.1 8333"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+
+  mailpit:
+    image: docker.io/axllent/mailpit:v1.27.4@sha256:8707865d0f49d0ccc683c816f35aa9329b705e8251199624ec770fa7020b58e4
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_DISABLE_VERSION_CHECK: "true"
+    volumes:
+      - maildata:/data
+    ports:
+      - "127.0.0.1:${ZIAD_MAIL_PORT:-8025}:8025"
+    networks: [data]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  media-init:
+    profiles: [app]
+    build: ./infra/media
+    environment:
+      <<: *demo-storage
+      S3_BUCKET: course-private
+    networks: [objects]
+    depends_on:
+      storage:
+        condition: service_healthy
+
+  media-worker:
+    profiles: [app]
+    build:
+      context: ./infra/media
+      target: worker
+    environment:
+      <<: *demo-storage
+      # Least privilege: the worker may only read and update the two media queue tables.
+      DATABASE_URL: postgresql://ziad_worker:${DB_WORKER_PASSWORD:?Run scripts/start-local.mjs}@db:5432/ziad
+      MEDIA_WORKER_MAX_BYTES: "2147483648"
+      MEDIA_WORKER_MAX_DURATION_SECONDS: "10800"
+      MEDIA_WORKER_TIMEOUT_SECONDS: "14400"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    networks: [data, objects]
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    volumes:
+      - mediawork:/work
+    tmpfs:
+      - /tmp:size=64m,mode=1777,nosuid,nodev,noexec
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m
+    cpus: 2
+    pids_limit: 128
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/worker.py", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    profiles: [app]
+    build: ./apps/api
+    environment: &api-environment
+      <<: *demo-storage
+      PORT: "3001"
+      # Runtime role: data changes only. The owner credentials never reach this container.
+      DATABASE_URL: postgresql://ziad_app:${DB_APP_PASSWORD:?Run scripts/start-local.mjs}@db:5432/ziad
+      DB_MIGRATE: "off"
+      BETTER_AUTH_URL: http://localhost:${ZIAD_PORT:-8088}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Run scripts/start-local.ps1}
+      TRUSTED_ORIGINS: http://localhost:${ZIAD_PORT:-8088}
+      EMAIL_PROVIDER: mailpit
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_FROM: study@ziad.test
+      DEMO_MODE: "true"
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-teacher@ziad.test}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Run scripts/start-local.ps1}
+    networks: [edge, data, objects]
+    depends_on:
+      db:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      media-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+  # One-shot step: the only container that holds the database OWNER credentials. It applies the additive
+  # migrations, creates/refreshes the unprivileged roles (ziad_app, ziad_worker) and exits. It reuses the API's
+  # environment (anchor above) so any new setting the API needs is visible to it as well.
+  migrate:
+    profiles: [app]
+    build: ./apps/api
+    environment:
+      <<: *api-environment
+      DATABASE_URL: postgresql://ziad:${POSTGRES_PASSWORD:?Run scripts/start-local.mjs}@db:5432/ziad
+      DB_MIGRATE: only
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?Run scripts/start-local.mjs}
+      DB_WORKER_PASSWORD: ${DB_WORKER_PASSWORD:?Run scripts/start-local.mjs}
+    # Demo seeding checks the HLS fixtures in object storage (objects network), so it runs after media-init.
+    networks: [data, objects]
+    depends_on:
+      db:
+        condition: service_healthy
+      media-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  web:
+    profiles: [app]
+    build: ./apps/web
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      NEXT_TELEMETRY_DISABLED: "1"
+      API_INTERNAL_URL: http://api:3001
+    networks: [edge]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+  proxy:
+    profiles: [app]
+    image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:${ZIAD_PORT:-8088}:8080"
+    networks: [edge, objects]
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  edge:
+  data:
+  objects:
+    internal: true
+
+volumes:
+  pgdata:
+  storage:
+  maildata:
+  mediawork:

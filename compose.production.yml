@@ -1,0 +1,223 @@
+# Production stack for a single VPS. Standalone (do not combine with compose.yml).
+#   docker compose -f compose.production.yml --env-file .env.production up -d --build --wait
+# Differences from the local demo: HTTPS only (ports 80/443, automatic certificates), the teacher console on its own
+# hostname, DEMO_MODE off, no Mailpit and no demo seed, real SMTP, restart policies, log rotation, resource limits.
+# See docs/going-live.md. Nothing but the proxy publishes a port.
+name: ziad-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-storage: &storage
+  S3_ENDPOINT: http://storage:8333
+  S3_REGION: us-east-1
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Run scripts/make-production-env.mjs}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Run scripts/make-production-env.mjs}
+  S3_PRIVATE_BUCKET: course-private
+
+x-api-environment: &api-environment
+  <<: *storage
+  PORT: "3001"
+  ZIAD_PRODUCTION: "true"
+  DEMO_MODE: "false"
+  DB_MIGRATE: "off"
+  DATABASE_URL: postgresql://ziad_app:${DB_APP_PASSWORD:?Run scripts/make-production-env.mjs}@db:5432/ziad
+  BETTER_AUTH_URL: https://${SITE_DOMAIN:?Set SITE_DOMAIN}
+  ADMIN_ORIGIN: https://${ADMIN_DOMAIN:?Set ADMIN_DOMAIN}
+  TRUSTED_ORIGINS: https://${SITE_DOMAIN},https://${ADMIN_DOMAIN}
+  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Run scripts/make-production-env.mjs}
+  EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_SECURE: ${SMTP_SECURE:-false}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM: ${SMTP_FROM:?Set SMTP_FROM, for example study@your-domain}
+  ADMIN_EMAIL: ${ADMIN_EMAIL:?Set ADMIN_EMAIL to the teacher's real mailbox}
+
+services:
+  db:
+    image: docker.io/library/postgres:18.7-alpine3.24@sha256:75dcac3dfb1cd01ca3536910bbc84128759362f8b118bf8c55b38a94f68f3b73
+    environment:
+      POSTGRES_DB: ziad
+      POSTGRES_USER: ziad
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/make-production-env.mjs}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks: [data]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ziad", "-d", "ziad"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  storage:
+    image: docker.io/chrislusf/seaweedfs:4.53@sha256:972ba30c529dfc72a6a12ed427e94d99c7b6a6e59d97bfa52be0a849f43e2cc9
+    command: ["mini", "-dir=/data", "-ip=storage", "-ip.bind=0.0.0.0", "-admin.ui=false", "-webdav=false", "-filer.disableDirListing=true", "-master.telemetry=false"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?Run scripts/make-production-env.mjs}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Run scripts/make-production-env.mjs}
+    volumes:
+      - storage:/data
+    networks: [objects]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status && nc -z 127.0.0.1 8333"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  media-init:
+    build: ./infra/media
+    environment:
+      <<: *storage
+      S3_BUCKET: course-private
+    networks: [objects]
+    depends_on:
+      storage:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+
+  media-worker:
+    build:
+      context: ./infra/media
+      target: worker
+    environment:
+      <<: *storage
+      DATABASE_URL: postgresql://ziad_worker:${DB_WORKER_PASSWORD:?Run scripts/make-production-env.mjs}@db:5432/ziad
+      MEDIA_WORKER_MAX_BYTES: "2147483648"
+      MEDIA_WORKER_MAX_DURATION_SECONDS: "10800"
+      MEDIA_WORKER_TIMEOUT_SECONDS: "14400"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    networks: [data, objects]
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    volumes:
+      - mediawork:/work
+    tmpfs:
+      - /tmp:size=64m,mode=1777,nosuid,nodev,noexec
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m
+    cpus: 2
+    pids_limit: 128
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "python", "/worker.py", "health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+
+  # One-shot: the only container holding the database OWNER credentials. Applies migrations, refreshes the
+  # unprivileged roles, optionally creates the first teacher (ADMIN_BOOTSTRAP_PASSWORD, see docs/going-live.md).
+  migrate:
+    build: ./apps/api
+    environment:
+      <<: *api-environment
+      DATABASE_URL: postgresql://ziad:${POSTGRES_PASSWORD:?Run scripts/make-production-env.mjs}@db:5432/ziad
+      DB_MIGRATE: only
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?Run scripts/make-production-env.mjs}
+      DB_WORKER_PASSWORD: ${DB_WORKER_PASSWORD:?Run scripts/make-production-env.mjs}
+      ADMIN_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+    networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+
+  api:
+    build: ./apps/api
+    environment: *api-environment
+    networks: [edge, data, objects]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      media-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 768m
+    cpus: 1.5
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 15
+
+  web:
+    build: ./apps/web
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      NEXT_TELEMETRY_DISABLED: "1"
+      ZIAD_PRODUCTION: "true"
+      API_INTERNAL_URL: http://api:3001
+    networks: [edge]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 768m
+    cpus: 1
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 15
+
+  proxy:
+    image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?Set SITE_DOMAIN}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?Set ADMIN_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL}
+      ZIAD_CADDY_GLOBAL: ${ZIAD_CADDY_GLOBAL:-}
+    volumes:
+      - ./infra/Caddyfile.production:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    ports:
+      - "80:80"
+      - "${ZIAD_HTTPS_PORT:-443}:443"
+      - "${ZIAD_HTTPS_PORT:-443}:443/udp"
+    networks: [edge, objects]
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 443"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+networks:
+  edge:
+  data:
+  objects:
+    internal: true
+
+volumes:
+  pgdata:
+  storage:
+  mediawork:
+  caddy_data:
+  caddy_config:

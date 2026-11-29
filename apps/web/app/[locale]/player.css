@@ -1,0 +1,177 @@
+/* Custom lesson player. The chrome is dark in both themes (it sits on video); the red pen marks progress. */
+.sv {
+  --sv-fg: #fff;
+  --sv-dim: rgb(255 255 255 / 0.72);
+  --sv-glass: rgb(12 19 37 / 0.78);
+  --sv-glass-solid: rgb(12 19 37 / 0.94); /* no backdrop-filter: blurring live video costs frames */
+  --sv-focus: #ffe45c;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  margin-block: 8px;
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  max-block-size: 80vh;
+  border-radius: 16px;
+  background: #060b18;
+  color: var(--sv-fg);
+  font-family: var(--sans);
+  box-shadow: 0 10px 30px -14px rgb(var(--shadow) / 0.55);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  outline: none;
+}
+.sv:focus-visible { box-shadow: 0 0 0 3px var(--sv-focus); }
+.sv .sv-video { max-block-size: none; border-radius: 0; position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: contain; background: #060b18; -webkit-user-drag: none; }
+.sv-video::-webkit-media-controls { display: none !important; }
+.sv-full { border-radius: 0; max-block-size: none; aspect-ratio: auto; block-size: 100%; margin: 0; box-shadow: none; }
+.sv-surface { position: absolute; inset: 0; z-index: 3; touch-action: manipulation; }
+.sv-paused .sv-surface, .sv-active .sv-surface { cursor: pointer; }
+.sv:not(.sv-active):not(.sv-paused) .sv-surface { cursor: none; }
+
+/* Forensic watermark: always above the video, below controls, never interactive. Light on purpose:
+   one drifting label (~25%) plus a few very faint copies (~8%). Only transform moves, so it stays on the compositor. */
+.sv-wm { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; container-type: size; contain: strict; }
+.sv-wm-tag, .sv-wm-faint {
+  position: absolute; display: block; white-space: nowrap; pointer-events: none;
+  font: 600 0.7rem/1.3 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: 0.03em;
+  color: #fff; text-shadow: 0 0 2px #000, 0 1px 2px #000;
+}
+.sv-wm-tag {
+  left: 0; top: 0; opacity: 0.25; will-change: transform;
+  --wx: 6; --wy: 12;
+  transform: translate(calc(var(--wx) * 1cqw), calc(var(--wy) * 1cqh));
+  transition: transform 4s ease-in-out;
+}
+.sv-wm-faint { opacity: 0.08; font-size: 0.8rem; transform: rotate(-12deg); }
+
+/* Scrim behind controls */
+.sv::after {
+  content: ""; position: absolute; inset-inline: 0; inset-block-end: 0; z-index: 4; pointer-events: none;
+  block-size: 42%; background: linear-gradient(to top, rgb(4 8 20 / 0.82), rgb(4 8 20 / 0));
+  opacity: 0; transition: opacity var(--dur-md) var(--ease-out);
+}
+.sv-active::after { opacity: 1; }
+
+.sv-controls {
+  position: absolute; inset-inline: 0; inset-block-end: 0; z-index: 6;
+  padding: 0 12px 8px; display: grid; gap: 2px;
+  opacity: 0; transform: translateY(8px); pointer-events: none;
+  transition: opacity var(--dur-md) var(--ease-out), transform var(--dur-md) var(--ease-out);
+}
+.sv-active .sv-controls { opacity: 1; transform: none; pointer-events: auto; }
+
+.sv-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-inline-size: 44px; min-block-size: 44px; padding: 0 8px;
+  border: 0; border-radius: 12px; background: transparent; color: var(--sv-fg); cursor: pointer;
+  font: 600 0.8rem var(--sans); position: relative;
+  transition: background var(--dur-sm) var(--ease-out), transform var(--dur-sm) var(--ease-out);
+}
+.sv-btn:hover { background: rgb(255 255 255 / 0.16); }
+.sv-btn:active { transform: scale(0.94); }
+.sv-btn:focus-visible, .sv-pill:focus-visible, .sv-big:focus-visible, .sv-bar:focus-visible, .sv-menu button:focus-visible, .sv-volume input:focus-visible {
+  outline: 2px solid var(--sv-focus); outline-offset: 2px;
+}
+.sv-on { color: var(--sv-focus); }
+.sv-skip span { position: absolute; font-size: 0.56rem; font-weight: 800; padding-top: 2px; pointer-events: none; }
+.sv-text span { font-variant-numeric: tabular-nums; }
+
+.sv-row { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; }
+.sv-spacer { flex: 1 1 auto; }
+.sv-time { font-size: 0.82rem; font-variant-numeric: tabular-nums; color: var(--sv-dim); padding-inline: 8px; white-space: nowrap; unicode-bidi: isolate; }
+.sv-done { display: inline-flex; align-items: center; gap: 4px; font-size: 0.72rem; font-weight: 700; color: #8fe0b0; background: rgb(31 138 76 / 0.28); border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+
+/* Seek bar: always LTR for time, taller hit area than the visible track. */
+.sv-bar { position: relative; block-size: 24px; display: flex; align-items: center; cursor: pointer; touch-action: none; border-radius: 6px; }
+.sv-track { position: relative; inline-size: 100%; block-size: 5px; border-radius: 999px; background: rgb(255 255 255 / 0.28); transition: block-size var(--dur-sm) var(--ease-out); }
+.sv-bar:hover .sv-track, .sv-bar:focus-visible .sv-track { block-size: 8px; }
+.sv-buffered, .sv-played { position: absolute; inset-block: 0; left: 0; border-radius: inherit; }
+.sv-buffered { background: rgb(255 255 255 / 0.34); }
+.sv-played { background: var(--red); }
+.sv-thumb { position: absolute; inset-block-start: 50%; inline-size: 14px; block-size: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px #fff; transform: scale(0); transition: transform var(--dur-sm) var(--ease-out); pointer-events: none; }
+.sv-bar:hover .sv-thumb, .sv-bar:focus-visible .sv-thumb { transform: scale(1); }
+.sv-tick { position: absolute; inset-block-start: 50%; inline-size: 3px; block-size: 11px; margin: -5.5px 0 0 -1px; border-radius: 2px; background: rgb(255 255 255 / 0.75); display: grid; place-items: center; pointer-events: none; }
+.sv-tick-done { inline-size: 14px; block-size: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--ok-solid); color: #fff; }
+.sv-tip { position: absolute; inset-block-end: 22px; transform: translateX(-50%); background: var(--sv-glass); color: #fff; padding: 3px 8px; border-radius: 8px; font: 600 0.75rem var(--sans); font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
+
+/* Volume */
+.sv-volume { display: inline-flex; align-items: center; }
+.sv-volume input { inline-size: 0; opacity: 0; transition: inline-size var(--dur-md) var(--ease-out), opacity var(--dur-md) var(--ease-out); accent-color: var(--red); cursor: pointer; margin: 0; }
+.sv-volume:hover input, .sv-volume:focus-within input { inline-size: 76px; opacity: 1; margin-inline: 4px 8px; }
+@media (pointer: coarse) { .sv-volume input { display: none; } }
+
+/* Menus */
+.sv-menu-wrap { position: relative; }
+.sv-menu { position: absolute; inset-block-end: 52px; inset-inline-end: 0; min-inline-size: 150px; padding: 6px; border-radius: 14px; background: var(--sv-glass-solid); box-shadow: 0 10px 30px rgb(0 0 0 / 0.45); display: grid; gap: 2px; animation: sv-pop var(--dur-sm) var(--ease-out); }
+.sv-menu button { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-block-size: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: #fff; font: 600 0.85rem var(--sans); cursor: pointer; text-align: start; }
+.sv-menu button:hover { background: rgb(255 255 255 / 0.14); }
+.sv-menu button[aria-checked="true"] { color: var(--sv-focus); }
+
+/* Centre play, spinner, prompts */
+.sv-big {
+  position: absolute; z-index: 5; inset-block-start: 50%; inset-inline-start: 50%; transform: translate(-50%, -50%);
+  inline-size: 76px; block-size: 76px; border-radius: 50%; border: 0; cursor: pointer;
+  background: var(--red); color: #fff; display: grid; place-items: center;
+  box-shadow: 0 8px 28px rgb(224 53 43 / 0.45), 0 0 0 8px rgb(255 255 255 / 0.12);
+  transition: transform var(--dur-md) var(--ease-out);
+}
+[dir="rtl"] .sv-big { transform: translate(50%, -50%); }
+.sv-big:hover { transform: translate(-50%, -50%) scale(1.06); }
+[dir="rtl"] .sv-big:hover { transform: translate(50%, -50%) scale(1.06); }
+.sv-big svg { fill: currentColor; margin-inline-start: 4px; }
+[dir="rtl"] .sv-big svg { transform: scaleX(-1); }
+.sv-spinner { position: absolute; z-index: 5; inset: 0; display: grid; place-items: center; pointer-events: none; color: #fff; }
+.sv-spinner svg { animation: sv-spin 0.9s linear infinite; filter: drop-shadow(0 2px 6px rgb(0 0 0 / 0.5)); }
+
+.sv-prompt, .sv-error {
+  position: absolute; z-index: 7; inset-block-start: 50%; inset-inline-start: 50%; transform: translate(-50%, -50%);
+  inline-size: min(88%, 380px); padding: 18px; border-radius: 16px; text-align: center;
+  background: var(--sv-glass-solid); box-shadow: 0 12px 34px rgb(0 0 0 / 0.5);
+  display: grid; gap: 12px; animation: sv-pop var(--dur-md) var(--ease-out);
+}
+[dir="rtl"] .sv-prompt, [dir="rtl"] .sv-error { transform: translate(50%, -50%); }
+.sv-prompt p, .sv-error p { margin: 0; font-weight: 600; color: var(--sv-fg); }
+.sv-prompt div { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.sv-error { border: 1px solid rgb(255 111 98 / 0.55); }
+.sv-pill { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-block-size: 44px; padding: 0 18px; border-radius: 999px; border: 1px solid rgb(255 255 255 / 0.35); background: transparent; color: #fff; font: 700 0.9rem var(--sans); cursor: pointer; }
+.sv-pill:hover { background: rgb(255 255 255 / 0.14); }
+.sv-pill-main { background: var(--red); border-color: transparent; }
+.sv-pill-main:hover { background: var(--red-ink); }
+
+.sv-flash { position: absolute; z-index: 5; inset-block-start: 50%; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 18px 22px; border-radius: 50%; background: rgb(0 0 0 / 0.45); font-weight: 800; pointer-events: none; transform: translateY(-50%); animation: sv-flash 0.6s var(--ease-out) forwards; }
+.sv-flash-back { left: 12%; }
+.sv-flash-fwd { right: 12%; }
+
+@keyframes sv-spin { to { transform: rotate(360deg); } }
+@keyframes sv-pop { from { opacity: 0; transform: translateY(6px) scale(0.97); } }
+@keyframes sv-flash { 0% { opacity: 0; scale: 0.8; } 25% { opacity: 1; scale: 1; } 100% { opacity: 0; scale: 1.1; } }
+/* The centred prompts use translate; keep their pop animation from fighting it. */
+.sv-prompt, .sv-error { animation-name: sv-fade; }
+@keyframes sv-fade { from { opacity: 0; } }
+
+@media (max-width: 560px) {
+  .sv { border-radius: 12px; }
+  .sv-controls { padding-inline: 4px; }
+  .sv-time { padding-inline: 4px; font-size: 0.74rem; }
+  .sv-skip { display: none; }
+  .sv-text span { display: none; }
+  .sv-big { inline-size: 64px; block-size: 64px; }
+  .sv-wm-tag, .sv-wm-faint { font-size: 0.6rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sv *, .sv::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  .sv-spinner svg { animation: none; }
+  .sv-wm-tag { transition: none; }
+}
+
+/* Immersive fallback (iPhone Safari): fixed full-viewport wrapper above header and tab bar. */
+.sv-immersive {
+  position: fixed; inset: 0; z-index: 2147483000; inline-size: 100vw; block-size: 100vh; block-size: 100dvh;
+  max-block-size: none; margin: 0; border-radius: 0; background: #000; aspect-ratio: auto; box-shadow: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  box-sizing: border-box;
+}
+.sv-immersive .sv-video { inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); inline-size: auto; block-size: auto; }

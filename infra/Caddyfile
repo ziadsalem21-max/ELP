@@ -1,0 +1,65 @@
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	# DNS-rebinding defence: only the loopback names answer. preview-lan.mjs reaches this port from the host as
+	# 127.0.0.1, so the phone preview keeps working; any other Host header gets 421.
+	@foreignHost not host localhost 127.0.0.1 ::1
+	handle @foreignHost {
+		respond "Misdirected request" 421 {
+			close
+		}
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		X-Frame-Options DENY
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy same-origin
+		Cross-Origin-Resource-Policy same-origin
+		-Server
+	}
+
+	# Resumable video parts go straight to object storage. API-signed URLs carry the signature for
+	# host storage:8333 and the bucket path, so strip the prefix and present that host upstream.
+	# Only part uploads (PUT with partNumber and uploadId) are routed; everything else stays internal.
+	@part {
+		path /media-upload/*
+		method PUT
+		query partNumber=* uploadId=*
+	}
+	handle @part {
+		uri strip_prefix /media-upload
+		reverse_proxy storage:8333 {
+			header_up Host {upstream_hostport}
+			# SeaweedFS verifies signatures against X-Forwarded-* when present; the URL was signed for storage:8333.
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			header_up -X-Forwarded-Port
+			header_up -X-Forwarded-Prefix
+			flush_interval -1
+			transport http {
+				read_timeout 15m
+				write_timeout 15m
+			}
+		}
+	}
+	@uploadElse path /media-upload/*
+	handle @uploadElse {
+		respond 404
+	}
+
+	@api path /api/*
+	handle @api {
+		# JSON, files and streams from the API are never rendered as pages. The web app's own policy (with a
+		# per-request nonce) is set by Next.js in apps/web/proxy.ts.
+		header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+		reverse_proxy api:3001
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

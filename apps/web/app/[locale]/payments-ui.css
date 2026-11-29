@@ -1,0 +1,90 @@
+/* Payment UI: plan picker, status card with clock, subscription countdown, claim editor, approval preview. */
+
+/* ---------- Plan picker ---------- */
+.plan-picker { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.plan-picker legend { padding: 0; margin-block-end: 6px; font-weight: 600; font-size: .9rem; color: var(--ink); }
+.plan-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.plan-option { position: relative; display: grid; gap: 2px; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 14px; background: var(--sheet); cursor: pointer; transition: border-color var(--dur-sm, 160ms) ease, background-color var(--dur-sm, 160ms) ease, box-shadow var(--dur-sm, 160ms) ease; }
+.plan-option input { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; inline-size: 18px; block-size: 18px; margin: 0; accent-color: var(--pen); }
+.plan-option:has(input:checked) { border-color: var(--pen); background: var(--sage); box-shadow: 0 0 0 1px var(--pen); }
+.plan-option:has(input:focus-visible) { outline: 3px solid var(--pen); outline-offset: 2px; }
+.plan-option:has(input:disabled) { opacity: .6; cursor: not-allowed; }
+.plan-name { font-weight: 700; color: var(--ink); padding-inline-end: 26px; }
+.plan-price { font-size: 1.3rem; font-weight: 700; color: var(--ink); }
+.plan-length, .plan-saving { font-size: .84rem; color: var(--muted); font-weight: 400; }
+.plan-saving { color: var(--ok-ink); font-weight: 600; }
+.plan-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-block-end: 14px; }
+.plan-compare > div { padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--sheet); }
+.plan-compare .plan-name { padding: 0; display: block; }
+@media (max-width: 480px) { .plan-options, .plan-compare { grid-template-columns: 1fr; } }
+
+/* ---------- Status card with clock ---------- */
+.pay-status { display: grid; grid-template-columns: auto 1fr; gap: 16px; align-items: start; padding: 16px; margin-block: 13px; border: 1px solid var(--line); border-inline-start-width: 5px; border-radius: 14px; background: var(--sheet); overflow-wrap: anywhere; }
+.pay-status h3 { margin: 0 0 4px; font-size: 1.15rem; line-height: 1.35; }
+.pay-status p { margin-block: 4px; }
+.pay-waiting { border-color: var(--rule); border-inline-start-color: var(--pen); }
+.pay-clarification { border-color: var(--warn-line); border-inline-start-color: var(--warn-solid); background: var(--warn-soft); }
+.pay-approved { border-color: var(--ok-line); border-inline-start-color: var(--ok-solid); background: var(--ok-soft); }
+.pay-rejected { border-color: var(--bad-line); border-inline-start-color: var(--red-ink, #c4261d); background: var(--bad-soft); }
+.pay-body { display: grid; gap: 6px; min-inline-size: 0; }
+.pay-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 16px; margin: 8px 0 0; }
+.pay-facts > div { display: grid; gap: 0; }
+.pay-facts dt { color: var(--muted); font-size: .8rem; }
+.pay-facts dd { margin: 0; font-weight: 600; color: var(--ink); }
+.pay-reason { padding: 10px 14px; border-radius: 10px; background: var(--bad-bg); color: var(--ink); }
+.pay-reason strong { display: block; font-size: .85rem; }
+.pay-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-block-start: 8px; }
+.pay-clock { inline-size: 84px; block-size: 84px; flex: none; }
+.pay-clock .clock-face { fill: var(--sheet); stroke: var(--pen); stroke-width: 4; }
+.pay-clock .clock-tick { stroke: var(--pen); stroke-width: 3; stroke-linecap: round; }
+.pay-clock .hand { stroke: var(--ink); stroke-linecap: round; fill: none; }
+.pay-clock .hand-hour { stroke-width: 5; }
+.pay-clock .hand-min { stroke-width: 3.5; }
+.pay-clock .clock-pin { fill: var(--ink); }
+.pay-clock .badge-bg { stroke: var(--sheet); stroke-width: 3; }
+.pay-clock .badge-mark { fill: none; stroke: var(--on-pen); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.pay-clarification .clock-face, .pay-clarification .clock-tick { stroke: var(--warn-solid); }
+.pay-approved .clock-face, .pay-approved .clock-tick { stroke: var(--ok-solid); }
+.pay-rejected .clock-face, .pay-rejected .clock-tick { stroke: var(--red-ink, #c4261d); }
+.pay-clock .badge-wait { fill: var(--pen); }
+.pay-clock .badge-ask { fill: var(--warn-solid); }
+.pay-clock .badge-ok { fill: var(--ok-solid); }
+.pay-clock .badge-no { fill: var(--red-ink, #c4261d); }
+@media (prefers-reduced-motion: no-preference) {
+  .pay-waiting .hand-min, .pay-clarification .hand-min { transform-origin: 60px 60px; animation: clock-sweep 12s linear infinite; }
+  .pay-waiting .hand-hour, .pay-clarification .hand-hour { transform-origin: 60px 60px; animation: clock-sweep 144s linear infinite; }
+}
+@keyframes clock-sweep { to { transform: rotate(360deg); } }
+@media (max-width: 480px) { .pay-status { grid-template-columns: 1fr; } .pay-clock { inline-size: 68px; block-size: 68px; } }
+
+/* ---------- Subscription countdown ---------- */
+.sub-days { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; align-items: center; padding: 14px 16px; margin-block: 12px; border-radius: 14px; background: var(--ok-soft); border: 1px solid var(--ok-line); }
+.sub-days-number { grid-row: span 2; display: grid; place-items: center; min-inline-size: 76px; padding: 6px 10px; border-radius: 12px; background: var(--ok-solid); color: #fff; font-weight: 800; font-size: 2rem; line-height: 1.1; text-align: center; }
+.sub-days-number small { display: block; font-size: .8rem; font-weight: 600; }
+.sub-days p { margin: 0; }
+.sub-days strong { color: var(--ink); }
+.sub-days-low { background: var(--warn-soft); border-color: var(--warn-line); }
+.sub-days-low .sub-days-number { background: var(--warn-solid); }
+
+/* ---------- Editing a claim ---------- */
+.claim-editor { display: grid; gap: 12px; margin-block-start: 12px; padding: 14px; border: 1px dashed var(--rule); border-radius: 12px; background: var(--paper); }
+.claim-editor label { display: grid; gap: 6px; color: var(--ink); font-size: .9rem; font-weight: 600; }
+.claim-editor input[type="text"] { inline-size: 100%; min-inline-size: 0; }
+.claim-editor .editor-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.claim-edited { color: var(--muted); font-size: .85rem; }
+
+/* ---------- Teacher approval dialog extras ---------- */
+.receipt-preview { display: grid; gap: 6px; }
+.receipt-preview > strong { font-size: .85rem; color: var(--ink); }
+.receipt-preview img { display: block; inline-size: 100%; max-block-size: 320px; object-fit: contain; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.reject-reason { display: grid; gap: 6px; color: var(--ink); font-size: .9rem; font-weight: 600; }
+.reject-reason textarea { inline-size: 100%; min-inline-size: 0; padding: 9px 12px; border: 1.5px solid var(--field-line); border-radius: 10px; color: var(--ink); background: var(--sheet); font: inherit; resize: vertical; }
+.claim-plan { display: inline-block; padding: 1px 10px; border-radius: 999px; background: var(--sage); color: var(--ink); font-size: .8rem; font-weight: 600; }
+
+/* Plan choice for the teacher's in-person form */
+.decision-form .plan-picker { grid-column: 1 / -1; }
+
+/* Possible duplicate receipt (teacher) */
+.dup-badge { display: grid; gap: 4px; margin-block: 8px; padding: 10px 14px; border: 1px solid var(--bad-line); border-inline-start: 5px solid var(--red-ink, #c4261d); border-radius: 10px; background: var(--bad-soft); color: var(--ink); font-size: .9rem; }
+.dup-badge strong { color: var(--red-ink, #c4261d); }
+.dup-badge ul { margin: 0; padding-inline-start: 18px; }

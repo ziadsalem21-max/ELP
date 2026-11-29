@@ -1,0 +1,33 @@
+/* Lesson materials: student panel and the shared in-page viewer. Tokens only, logical properties only. */
+.mat-toggle-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.mat-toggle { gap: 8px; }
+.mat-badge { display: inline-grid; place-items: center; min-inline-size: 24px; padding-inline: 7px; border-radius: 999px; background: var(--pen); color: var(--on-pen, var(--sheet)); font-size: .78rem; font-weight: 700; line-height: 1.5; }
+.mat-toggle[aria-expanded="true"] { background: var(--sage); }
+
+.mat-panel { display: grid; gap: 12px; padding: clamp(14px, 3vw, 22px); border: 1px solid var(--line); border-radius: 16px; background: var(--sheet); scroll-margin-block: 80px; }
+.mat-panel h3 { margin: 0; font-size: 1.1rem; }
+.mat-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.mat-item { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.mat-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.mat-icon { display: inline-grid; place-items: center; flex: none; inline-size: 38px; block-size: 38px; border-radius: 10px; background: var(--sage); color: var(--pen-deep); }
+.mat-item-main { display: grid; gap: 1px; flex: 1 1 160px; min-inline-size: 0; overflow-wrap: anywhere; }
+.mat-item-main small { color: var(--muted); font-size: .82rem; }
+.mat-item-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.mat-loading { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); }
+.mat-spin { animation: mat-turn 1s linear infinite; }
+@keyframes mat-turn { to { transform: rotate(360deg); } }
+
+.note-text { display: grid; gap: 8px; line-height: 1.7; overflow-wrap: anywhere; }
+.note-text p, .note-text ul, .note-text ol { margin: 0; }
+.note-text ul, .note-text ol { padding-inline-start: 1.4em; }
+
+.mat-viewer { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--sheet); }
+.mat-viewer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.mat-viewer-bar strong { overflow-wrap: anywhere; }
+.mat-viewer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.mat-stage { position: relative; display: grid; place-items: center; overflow: hidden; border-radius: 8px; background: var(--paper); max-block-size: min(80vh, 900px); }
+.mat-stage img { display: block; max-inline-size: 100%; max-block-size: min(80vh, 900px); inline-size: auto; block-size: auto; object-fit: contain; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.mat-pdf { inline-size: 100%; block-size: min(78vh, 900px); min-block-size: 360px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.mat-note { margin: 0; color: var(--muted); font-size: .8rem; }
+
+@media (prefers-reduced-motion: reduce) { .mat-spin { animation: none; } }

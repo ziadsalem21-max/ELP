@@ -1,0 +1,84 @@
+name: ziad-storage-qa
+
+x-storage: &storage
+  image: docker.io/chrislusf/seaweedfs:4.53@sha256:972ba30c529dfc72a6a12ed427e94d99c7b6a6e59d97bfa52be0a849f43e2cc9
+  networks: [qa]
+  healthcheck:
+    test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status && nc -z 127.0.0.1 8333"]
+    interval: 4s
+    timeout: 3s
+    retries: 20
+
+x-media: &media
+  image: localhost/${ZIAD_QA_PROJECT:?Run qualify.mjs}-media
+  build:
+    context: ../media
+  networks: [qa]
+
+x-maintenance: &maintenance
+  image: localhost/${ZIAD_QA_PROJECT:?Run qualify.mjs}-maintenance
+  build:
+    context: .
+  networks: [qa]
+  volumes: [backup:/backup]
+
+x-source-credentials: &source-credentials
+  S3_ENDPOINT: http://source:8333
+  S3_ACCESS_KEY_ID: ${ZIAD_QA_SOURCE_ACCESS_KEY:?Run qualify.mjs}
+  S3_SECRET_ACCESS_KEY: ${ZIAD_QA_SOURCE_SECRET_KEY:?Run qualify.mjs}
+
+x-replacement-credentials: &replacement-credentials
+  S3_ENDPOINT: http://replacement:8333
+  S3_ACCESS_KEY_ID: ${ZIAD_QA_TARGET_ACCESS_KEY:?Run qualify.mjs}
+  S3_SECRET_ACCESS_KEY: ${ZIAD_QA_TARGET_SECRET_KEY:?Run qualify.mjs}
+
+services:
+  source:
+    <<: *storage
+    command: ["mini", "-dir=/data", "-ip=source", "-ip.bind=0.0.0.0", "-admin.ui=false", "-webdav=false", "-filer.disableDirListing=true", "-master.telemetry=false"]
+    volumes: [source:/data]
+    environment:
+      AWS_ACCESS_KEY_ID: ${ZIAD_QA_SOURCE_ACCESS_KEY:?Run qualify.mjs}
+      AWS_SECRET_ACCESS_KEY: ${ZIAD_QA_SOURCE_SECRET_KEY:?Run qualify.mjs}
+
+  replacement:
+    <<: *storage
+    command: ["mini", "-dir=/data", "-ip=replacement", "-ip.bind=0.0.0.0", "-admin.ui=false", "-webdav=false", "-filer.disableDirListing=true", "-master.telemetry=false"]
+    volumes: [replacement:/data]
+    environment:
+      AWS_ACCESS_KEY_ID: ${ZIAD_QA_TARGET_ACCESS_KEY:?Run qualify.mjs}
+      AWS_SECRET_ACCESS_KEY: ${ZIAD_QA_TARGET_SECRET_KEY:?Run qualify.mjs}
+
+  seed-source:
+    <<: *media
+    environment: *source-credentials
+    command: [seed]
+
+  verify-replacement-media:
+    <<: *media
+    environment: *replacement-credentials
+    command: [qualify]
+
+  backup-source:
+    <<: *maintenance
+    environment: *source-credentials
+    command: [backup, --bucket, course-private, --bundle, /backup/checkpoint]
+
+  restore-replacement:
+    <<: *maintenance
+    environment: *replacement-credentials
+    command: [restore, --bucket, course-private, --bundle, /backup/checkpoint, --create-bucket, --assert-private]
+
+  verify-replacement:
+    <<: *maintenance
+    environment: *replacement-credentials
+    command: [verify, --bucket, course-private, --bundle, /backup/checkpoint, --assert-private]
+
+networks:
+  qa:
+    internal: true
+
+volumes:
+  source:
+  replacement:
+  backup:

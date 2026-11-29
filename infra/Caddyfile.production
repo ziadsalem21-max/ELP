@@ -1,0 +1,97 @@
+# Production edge: automatic HTTPS (Let's Encrypt) for two hostnames.
+#   {$SITE_DOMAIN}   the public site and the student area
+#   {$ADMIN_DOMAIN}  the teacher console only (separate host => separate cookies, separate origin, HSTS, allow-list)
+# Environment (set in .env.production): SITE_DOMAIN, ADMIN_DOMAIN, ACME_EMAIL.
+# ZIAD_CADDY_GLOBAL is empty in production; tests set it to "local_certs" to use Caddy's internal CA.
+{
+	admin off
+	email {$ACME_EMAIL}
+	{$ZIAD_CADDY_GLOBAL:}
+}
+
+(hardening) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		X-Frame-Options DENY
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy same-origin
+		Cross-Origin-Resource-Policy same-origin
+		-Server
+	}
+}
+
+# Resumable video parts go straight to object storage (see infra/Caddyfile for the signing details).
+(upload-parts) {
+	@part {
+		path /media-upload/*
+		method PUT
+		query partNumber=* uploadId=*
+	}
+	handle @part {
+		uri strip_prefix /media-upload
+		reverse_proxy storage:8333 {
+			header_up Host {upstream_hostport}
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			header_up -X-Forwarded-Port
+			header_up -X-Forwarded-Prefix
+			flush_interval -1
+			transport http {
+				read_timeout 15m
+				write_timeout 15m
+			}
+		}
+	}
+	@uploadElse path /media-upload/*
+	handle @uploadElse {
+		respond 404
+	}
+}
+
+(api) {
+	handle @api {
+		# JSON, files and streams from the API are never rendered as pages. The web app sets its own policy
+		# (with a per-request nonce) in apps/web/proxy.ts.
+		header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+		reverse_proxy api:3001
+	}
+}
+
+{$SITE_DOMAIN} {
+	import hardening
+
+	# The teacher console, the teacher API and teacher uploads do not exist on the public host.
+	@teacherOnly path /en/teacher /en/teacher/* /ar/teacher /ar/teacher/* /api/v1/admin /api/v1/admin/* /media-upload /media-upload/*
+	handle @teacherOnly {
+		respond 404
+	}
+
+	@api path /api/*
+	import api
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+{$ADMIN_DOMAIN} {
+	import hardening
+	import upload-parts
+
+	redir / /en/teacher 302
+
+	# Only what the console needs. Everything else (public pages, student API) is 404 here.
+	@api path /api/auth/* /api/v1/me /api/v1/admin/* /api/v1/health /api/v1/auth-settings /api/v1/courses /api/v1/cms
+	import api
+
+	@console {
+		path /en/teacher /en/teacher/* /ar/teacher /ar/teacher/* /_next/* /teacher-salem.jpg /favicon.ico
+	}
+	handle @console {
+		reverse_proxy web:3000
+	}
+	handle {
+		respond 404
+	}
+}

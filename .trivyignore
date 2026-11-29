@@ -1,0 +1,19 @@
+# Trivy suppressions for scripts/security-check.mjs. Every entry needs a reason and an expiry date, after which it is reported again.
+# Image scans already pass --ignore-unfixed: a vulnerability with no fixed package (Debian status "affected", "fix_deferred" or
+# "will_not_fix") cannot be remediated by rebuilding, so it is tracked by re-running the scan, not listed here one by one.
+# The two CRITICAL entries below are listed explicitly because they are the ones a reader will ask about.
+
+# zlib1g, MiniZip buffer overflow. Debian: will_not_fix (bookworm). MiniZip (zip handling inside zlib's contrib) is not used by
+# any ZIAD process; the API, web and worker never call it.
+CVE-2023-45853 exp:2027-02-28
+
+# libxml2 in the media-worker image (Debian trixie, status "affected", no fixed package yet). The worker only runs FFmpeg on
+# teacher-uploaded video inside a container with a read-only root, no capabilities, no new privileges and no route to the internet
+# (data and internal object networks only). Re-check when Debian publishes a fixed libxml2.
+CVE-2026-6653 exp:2027-02-28
+
+# golang.org/x/net/html DoS via crafted HTML, compiled into the Caddy 2.11.9 binary (latest release at the time of the scan; no
+# rebuilt image with x/net >= 0.62 exists yet). Our Caddyfile only does reverse_proxy and respond: it never parses HTML (no
+# templates, no file_server browse, no encode/replace-response modules), so the vulnerable parser is not reachable.
+# Bump the Caddy image when 2.11.10 or a rebuild is published, then delete this entry.
+CVE-2026-78661 exp:2027-01-15

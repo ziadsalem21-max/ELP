@@ -1,0 +1,41 @@
+.cms-editor fieldset {
+  display: grid;
+  gap: 1rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.cms-editor legend {
+  padding: 0;
+  margin-block-end: 1rem;
+  font-weight: 700;
+}
+
+.cms-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.cms-editor input:not([type="checkbox"]), .cms-editor textarea { width: 100%; }
+.cms-editor textarea { resize: vertical; }
+.cms-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.cms-preview, .cms-course, .cms-history {
+  margin-block: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+}
+.cms-course summary, .cms-history summary { cursor: pointer; font-weight: 700; }
+.cms-course fieldset, .cms-preview .cms-actions { margin-block-start: 1rem; }
+.cms-history ul { padding-inline-start: 0; list-style: none; }
+.cms-history li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.6rem; margin-block: 0.4rem; }
+.teacher-areas { display: flex; flex-wrap: wrap; gap: 0.65rem; margin-block-end: 1.25rem; }
+.workspace-section { margin-block-start: 1.5rem; }
+.learning-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ticket-list { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0; list-style: none; }
+@media (max-width: 650px) {
+  .cms-pair { grid-template-columns: 1fr; }
+}

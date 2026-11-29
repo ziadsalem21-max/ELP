@@ -1,0 +1,19 @@
+services:
+  storage:
+    profiles: !override [local-storage-disabled]
+  media-init:
+    profiles: !override [local-storage-disabled]
+  api:
+    depends_on:
+      media-init: !reset null
+    environment:
+      S3_ENDPOINT: ${S3_ENDPOINT:?Set the verified external S3 endpoint}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_PRIVATE_BUCKET: ${S3_PRIVATE_BUCKET:-course-private}
+      DEMO_MEDIA_PREFIX: ${DEMO_MEDIA_PREFIX:-demo-hls}
+  media-worker:
+    networks: !override [data]
+    environment:
+      S3_ENDPOINT: ${S3_ENDPOINT:?Set the verified external S3 endpoint}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_PRIVATE_BUCKET: ${S3_PRIVATE_BUCKET:-course-private}

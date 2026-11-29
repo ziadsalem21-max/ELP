@@ -1,0 +1,19 @@
+/* Student lessons grouped by unit (accordion). Tokens only; logical properties so RTL mirrors. */
+.st-units { display: grid; gap: 14px; margin-block-start: 14px; }
+.st-unit { border: 1px solid var(--line); border-radius: 16px; background: var(--sheet); overflow: hidden; }
+.st-unit h3 { margin: 0; font-size: 1rem; }
+.st-unit-head { display: flex; align-items: center; gap: 12px; inline-size: 100%; min-block-size: 64px; padding: 12px 16px; border: 0; background: transparent; color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.st-unit-head:focus-visible { outline: 3px solid var(--pen); outline-offset: -3px; border-radius: 14px; }
+@media (hover: hover) and (pointer: fine) { .st-unit-head:hover { background: var(--sage); } }
+.st-unit-main { display: grid; gap: 4px; flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
+.st-unit-main strong { font-size: 1.05rem; }
+.st-unit-main small { color: var(--muted); font-size: .85rem; }
+.st-unit-bar { display: block; block-size: 6px; max-inline-size: 260px; border-radius: 999px; background: var(--sage); overflow: hidden; }
+.st-unit-bar > span { display: block; block-size: 100%; border-radius: inherit; background: var(--ok-solid); transition: inline-size var(--dur-md) var(--ease-out); }
+.st-unit-chevron { flex: none; color: var(--muted); transition: transform var(--dur-sm) ease; }
+.st-unit[data-open="true"] .st-unit-chevron { transform: rotate(180deg); }
+.st-unit-list { margin: 0; padding: 4px 12px 14px; }
+.st-unit-list[hidden] { display: none; }
+.st-row-materials { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 12px; }
+.st-kicker { margin: 0; color: var(--pen-deep); font-size: .88rem; font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .st-unit-chevron, .st-unit-bar > span { transition: none; } }

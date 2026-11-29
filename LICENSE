@@ -1,0 +1,51 @@
+The English Room (ELP) — Proprietary Source-Available Licence
+Version 1.0, November 2026
+
+Copyright (c) 2026 The English Room. All rights reserved.
+
+This repository ("the Software") contains the source code, documentation, designs, text, images and other
+material of The English Room learning platform. It is the confidential and proprietary property of its owner
+("the Owner").
+
+1. NO LICENCE BY DEFAULT
+   Except for the limited permission in section 2, no right or licence is granted to anyone, whether by
+   implication, estoppel or otherwise. Being able to see, clone or download this repository does not give you
+   permission to use it.
+
+2. LIMITED PERMISSION TO VIEW
+   If the Owner has given you access to this repository, you may view and read the Software, and run it on
+   your own computer, solely to review, evaluate, test or contribute to it at the Owner's request.
+
+3. RESTRICTIONS
+   Without the Owner's prior written permission you may not:
+   a. copy, reproduce, modify, translate or create derivative works of the Software, in whole or in part,
+      except as strictly necessary for the purpose in section 2;
+   b. distribute, publish, sublicense, sell, rent, lease or otherwise make the Software available to anyone;
+   c. use the Software, or any part of it, to operate a website, service or product, whether commercial or not;
+   d. use the course content, lesson text, design, branding, names or images in any other product;
+   e. remove or alter any copyright, licence or proprietary notice;
+   f. use the Software or its content to train, fine-tune or evaluate a machine-learning model.
+
+4. CONTRIBUTIONS
+   Any code, documentation or other material you submit to this repository (by pull request, patch, issue or
+   otherwise) is assigned to the Owner, who may use it without restriction or payment. You confirm that you
+   have the right to make that assignment.
+
+5. THIRD-PARTY COMPONENTS
+   Open-source dependencies and data used by the Software remain under their own licences. They are listed in
+   THIRD-PARTY-NOTICES.md. This licence does not restrict your rights under those licences for those
+   components.
+
+6. TERMINATION
+   The permission in section 2 ends automatically if you break any term of this licence, or when the Owner
+   withdraws your access. You must then delete every copy of the Software you hold.
+
+7. NO WARRANTY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+   TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+
+8. LIMITATION OF LIABILITY
+   IN NO EVENT SHALL THE OWNER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+   CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.
+
+For permission requests, contact the Owner through the repository owner's GitHub profile.

@@ -1,0 +1,65 @@
+/* YearArt: hand-drawn pen illustrations for the course cards.
+   Colours come from the :root tokens in app/styles.css. */
+
+.year-art {
+  display: block;
+  inline-size: 140px;
+  block-size: auto;
+  max-inline-size: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: visible;
+}
+
+/* Stroke and fill roles */
+.year-art .ya-ink { stroke: var(--ink, #0f1b3d); }
+.year-art .ya-pen { stroke: var(--pen, #2448e0); }
+.year-art .ya-red { stroke: var(--red, #e0352b); }
+.year-art .ya-rule { stroke: var(--rule, #c9d6f5); }
+.year-art .ya-hl { stroke: var(--marker, #ffe45c); }
+
+.year-art .ya-fill-sheet { fill: var(--sheet, #ffffff); }
+.year-art .ya-fill-sage { fill: var(--sage, #e8edfb); }
+.year-art .ya-fill-marker { fill: var(--marker, #ffe45c); }
+.year-art .ya-fill-rule { fill: var(--rule, #c9d6f5); }
+.year-art .ya-fill-pen { fill: var(--pen, #2448e0); }
+.year-art .ya-fill-ink { fill: var(--ink, #0f1b3d); }
+
+/* Red-pen handwriting inside the illustrations (sticky note) */
+.year-art .ya-note-text {
+  font-family: var(--hand-en, "Caveat Variable", cursive);
+  font-size: 15px;
+  fill: var(--ink, #0f1b3d);
+  stroke: none;
+}
+
+/* One-time pen draw-in. The resting state has no dash rules at all,
+   so the drawing is fully visible when animations are paused or absent.
+   `backwards` fill holds the hidden start state only during the delay. */
+.year-art .ya-draw {
+  animation: ya-draw 700ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
+}
+
+.year-art .ya-d1 { animation-delay: 60ms; }
+.year-art .ya-d2 { animation-delay: 120ms; }
+.year-art .ya-d3 { animation-delay: 180ms; }
+.year-art .ya-d4 { animation-delay: 240ms; }
+.year-art .ya-d5 { animation-delay: 300ms; }
+.year-art .ya-d6 { animation-delay: 360ms; }
+.year-art .ya-d7 { animation-delay: 420ms; }
+
+@keyframes ya-draw {
+  from {
+    stroke-dasharray: 1 1;
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dasharray: 1 1;
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .year-art .ya-draw {
+    animation: none;
+  }
+}

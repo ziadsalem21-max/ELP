@@ -1,0 +1,112 @@
+[
+  {
+    "year": 1,
+    "before": "She don't like coffee.",
+    "wrong": "don't",
+    "right": "doesn't",
+    "after": "She doesn't like coffee.",
+    "rule": {
+      "en": "With he, she or it in the present simple, use doesn't, not don't.",
+      "ar": "مع he وshe وit في المضارع البسيط بنستخدم doesn't مش don't."
+    }
+  },
+  {
+    "year": 1,
+    "before": "There is many books here.",
+    "wrong": "is many",
+    "right": "are many",
+    "after": "There are many books here.",
+    "rule": {
+      "en": "Plural nouns like books take 'are', not 'is'.",
+      "ar": "الأسماء الجمع زي books بنستخدم معاها are مش is."
+    }
+  },
+  {
+    "year": 1,
+    "before": "I am agree with you.",
+    "wrong": "am agree",
+    "right": "agree",
+    "after": "I agree with you.",
+    "rule": {
+      "en": "'Agree' is already a verb, so don't put 'am' before it.",
+      "ar": "agree فعل في نفسه، فمش محتاجين نحط am قبلها."
+    }
+  },
+  {
+    "year": 2,
+    "before": "I have lived here since five years.",
+    "wrong": "since",
+    "right": "for",
+    "after": "I have lived here for five years.",
+    "rule": {
+      "en": "Use 'for' with a length of time and 'since' with a starting point.",
+      "ar": "نستخدم for مع مدة زمنية، وsince مع نقطة البداية."
+    }
+  },
+  {
+    "year": 2,
+    "before": "I used to going to school by bus.",
+    "wrong": "going",
+    "right": "go",
+    "after": "I used to go to school by bus.",
+    "rule": {
+      "en": "After 'used to' we use the base verb: used to go, not used to going.",
+      "ar": "بعد used to بنستخدم الفعل من غير ing: used to go."
+    }
+  },
+  {
+    "year": 2,
+    "before": "Please explain me the lesson.",
+    "wrong": "explain me the lesson",
+    "right": "explain the lesson to me",
+    "after": "Please explain the lesson to me.",
+    "rule": {
+      "en": "Say 'explain something to someone', never 'explain someone something'.",
+      "ar": "بنقول explain الحاجة to الشخص، مش explain me."
+    }
+  },
+  {
+    "year": 2,
+    "before": "I look forward to meet you.",
+    "wrong": "meet",
+    "right": "meeting",
+    "after": "I look forward to meeting you.",
+    "rule": {
+      "en": "'Look forward to' is followed by -ing: look forward to meeting.",
+      "ar": "look forward to بعدها فعل بـ ing: look forward to meeting."
+    }
+  },
+  {
+    "year": 3,
+    "before": "I did a mistake in the test.",
+    "wrong": "did",
+    "right": "made",
+    "after": "I made a mistake in the test.",
+    "rule": {
+      "en": "We say 'make a mistake', not 'do a mistake'.",
+      "ar": "بنقول make a mistake، ومش do a mistake."
+    }
+  },
+  {
+    "year": 3,
+    "before": "I have seen him yesterday.",
+    "wrong": "have seen",
+    "right": "saw",
+    "after": "I saw him yesterday.",
+    "rule": {
+      "en": "With a finished time like yesterday, use the past simple, not present perfect.",
+      "ar": "مع وقت خلص زي yesterday بنستخدم الماضي البسيط مش المضارع التام."
+    }
+  },
+  {
+    "year": 3,
+    "before": "If I was rich, I would travel.",
+    "wrong": "was",
+    "right": "were",
+    "after": "If I were rich, I would travel.",
+    "rule": {
+      "en": "In second conditional sentences, use 'were' with all subjects.",
+      "ar": "في الجملة الشرطية النوع التاني بنستخدم were مع كل الضمائر."
+    }
+  }
+]
