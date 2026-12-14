@@ -29,8 +29,8 @@ function iconFor(kind: Material["kind"]) {
 }
 
 /** A lesson's notes, PDFs and images for a student with active access. Files are stamped with the student's ID on the server. */
-export function MaterialsPanel({ locale, lessonId, publicId, email, id }: {
-  locale: Locale; lessonId: string; publicId: string | null; email?: string; id: string;
+export function MaterialsPanel({ locale, lessonId, publicId, id }: {
+  locale: Locale; lessonId: string; publicId: string | null; /** Ignored: the stamp carries the ID and the time only. */ email?: string; id: string;
 }) {
   const t = (en: string, ar: string) => localized(locale, en, ar);
   const heading = useId();
@@ -96,7 +96,7 @@ export function MaterialsPanel({ locale, lessonId, publicId, email, id }: {
                     title={pick(item.title, locale)}
                     viewSrc={`${base}/${item.id}/file${item.kind === "image" ? "?viewer=1" : ""}`}
                     downloadSrc={`${base}/${item.id}/file?download=1`}
-                    watermark={{ id: publicId ?? "student", email }}
+                    watermark={{ id: publicId ?? "student" }}
                     onClose={() => setViewing("")}
                   />
                 )}

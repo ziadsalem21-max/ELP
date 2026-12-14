@@ -217,6 +217,21 @@ input:not([type="checkbox"]):focus-visible, select:focus-visible, textarea:focus
   .footer-content p { order: 3; inline-size: 100%; }
   .site-header.is-public .student-nav { display: none; }
 }
+/* Phone header (round 3): the brand, theme toggle, language switch and "Student area" button no longer fit on one row below
+   ~600 px (the teacher console and student pages showed a sideways scroll at 375 px). Row 1 = brand + toggle + language,
+   row 2 = main links + the student button. The greeting is hidden (it is also in the page itself). */
+@media (max-width: 600px) {
+  .site-header { overflow-x: clip; }
+  .nav { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 4px; }
+  .nav > * { min-inline-size: 0; }
+  .nav-actions { display: contents; }
+  .brand { grid-column: 1; grid-row: 1; }
+  .theme-toggle { grid-column: 2; grid-row: 1; }
+  .language { grid-column: 3; grid-row: 1; }
+  .main-nav { grid-row: 2; grid-column: 1 / 3; flex-wrap: wrap; row-gap: 2px; }
+  .student-nav { grid-column: 3; grid-row: 2; justify-self: end; }
+  .nav-actions .st-greet { display: none; }
+}
 @media (max-width: 440px) {
   .brand { font-size: .92rem; gap: 8px; }
   .brand-mark { inline-size: 30px; block-size: 30px; }

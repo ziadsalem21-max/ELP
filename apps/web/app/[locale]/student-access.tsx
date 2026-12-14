@@ -1,6 +1,7 @@
 "use client";
 
 import { Search } from "lucide-react";
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ApiError, get, post } from "../../lib/api";
 import { localized, type Locale } from "../../lib/content";
@@ -209,7 +210,8 @@ export function StudentAccess({ locale }: { locale: Locale }) {
             <button type="button" className="button button-outline" disabled={busy} onClick={() => setReview(null)}>{t("Cancel", "إلغاء")}</button>
           </div>
         </div>}
-        <div className="access-buttons"><ResetPassword locale={locale} student={student} disabled={busy} /><CorrectName key={student.publicId} locale={locale} student={student} disabled={busy} /></div>
+        <div className="access-buttons"><ResetPassword locale={locale} student={student} disabled={busy} /><CorrectName key={student.publicId} locale={locale} student={student} disabled={busy} />
+          <Link className="button button-outline" href={`/${locale}/teacher/students/${encodeURIComponent(student.publicId)}`}>{t("Detailed summary", "ملخص تفصيلي")}</Link></div>
         <StudentDevices key={student.publicId} locale={locale} student={student} disabled={busy} />
         <form className="form access-action" hidden={Boolean(review)} onSubmit={prepare} key={student.version}>
           <label>{t("Access action", "إجراء الصلاحيات")}

@@ -60,7 +60,7 @@ function semgrep() {
   const file = "semgrep.json";
   const configs = ["p/default", "p/owasp-top-ten", "p/nodejs", "p/typescript", "p/secrets"].flatMap((pack) => ["--config", pack]);
   const args = ["run", "--rm", "-e", "SEMGREP_SEND_METRICS=off", "-e", "HOME=/tmp", ...mount(root, "/src"), ...mount(outDir, "/out", "rw"), "-w", "/src", images.semgrep,
-    "semgrep", "scan", ...configs, "--metrics=off", "--json", "--output", `/out/${file}`, "--quiet",
+    "semgrep", "scan", ...configs, "--metrics=off", "--timeout", "40", "--json", "--output", `/out/${file}`, "--quiet",
     ...["node_modules", ".next", "dist", ".artifacts", ".local", "graphify-out"].flatMap((dir) => ["--exclude", dir]),
     ...(suppress ? [] : ["--disable-nosem"]), "apps", "scripts", "infra"];
   const result = docker(args);

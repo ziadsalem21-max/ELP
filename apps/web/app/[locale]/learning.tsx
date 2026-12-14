@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { get, post } from "../../lib/api";
+import { ArchiveRestore, CheckCircle2, Trash2, Undo2, X } from "lucide-react";
+import { ApiError, get, post } from "../../lib/api";
 import { localized, type Locale } from "../../lib/content";
+import { useConfirm } from "./confirm-dialog";
 import { AssessmentBuilder, type AssessmentPayload } from "./learning-builder";
 import { StudentAssessment } from "./learning-exam";
 import { GradeDesk } from "./learning-grade";
@@ -125,6 +127,15 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
   const [error, setError] = useState("");
   const [submissions, setSubmissions] = useState<Record<string, Submission[]>>({});
   const [editing, setEditing] = useState<string | null>(null);
+  const [confirm, dialog] = useConfirm();
+  /** The green "Published" banner stays until dismissed; the matching card is highlighted and scrolled into view. */
+  const [banner, setBanner] = useState<{ id: string; year: number } | null>(null);
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const [opened, setOpened] = useState<Set<string>>(new Set());
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createNonce, setCreateNonce] = useState(0);
+  const [focus, setFocus] = useState<{ assignmentId: string; submissionId: string } | null>(null);
+  const [undoMessage, setUndoMessage] = useState<{ id: string; text: string } | null>(null);
   /** Server clock minus device clock, so the countdown follows the server even if the device clock is wrong. */
   const [offset, setOffset] = useState(0);
 
@@ -173,18 +184,59 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
     }, t("Announcement saved.", "تم حفظ الإعلان."));
   }
 
+  /** Deep link from the student summary: ?submission=<id> opens that assessment with the submission selected. */
+  useEffect(() => {
+    if (!teacher || !data || focus) return;
+    const wanted = new URLSearchParams(window.location.search).get("submission");
+    if (!wanted || !/^[0-9a-f-]{36}$/i.test(wanted)) return;
+    let live = true;
+    (async () => {
+      for (const item of data.assignments.filter((entry) => !entry.deletedAt && (entry.submissionCount ?? 0) > 0)) {
+        const result = await get<{ submissions: Submission[] }>(`${admin}/assignments/${item.id}/submissions`).catch(() => null);
+        if (!live || !result) continue;
+        if (result.submissions.some((entry) => entry.id === wanted)) {
+          setSubmissions((previous) => ({ ...previous, [item.id]: result.submissions }));
+          setOpened((before) => new Set(before).add(item.id));
+          setFocus({ assignmentId: item.id, submissionId: wanted });
+          setHighlight(item.id);
+          return;
+        }
+      }
+    })();
+    return () => { live = false; };
+  }, [teacher, data, focus]);
+
+  useEffect(() => {
+    if (!highlight) return;
+    const node = document.getElementById(`lx-assess-${highlight}`);
+    if (!node) return;
+    const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    node.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "center" });
+  }, [highlight, data]);
+
+  function showPublished(id: string, year: number) {
+    setBanner({ id, year });
+    setHighlight(id);
+    setOpened((before) => new Set(before).add(id));
+    setUndoMessage(null);
+  }
+
   /** Builder errors are shown inside the builder, so these helpers rethrow instead of using action(). */
-  async function createAssessment(payload: AssessmentPayload) {
+  async function createAssessment(payload: AssessmentPayload, key: string) {
     setNotice("");
     setBusy(true);
     try {
-      await post(`${admin}/assignments`, payload);
+      const result = await post<{ assignment: Assignment }>(`${admin}/assignments`, payload, { "Idempotency-Key": key });
       await reload();
+      setCreateOpen(false);
+      setCreateNonce((value) => value + 1);
       setNotice(t("Assessment saved.", "تم حفظ التقييم."));
+      if (payload.publish) showPublished(result.assignment.id, payload.year);
+      else { setHighlight(result.assignment.id); setOpened((before) => new Set(before).add(result.assignment.id)); }
     } finally { setBusy(false); }
   }
 
-  async function updateAssessment(id: string, payload: AssessmentPayload) {
+  async function updateAssessment(id: string, payload: AssessmentPayload, wasPublished: boolean) {
     setNotice("");
     setBusy(true);
     try {
@@ -192,7 +244,71 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
       await reload();
       setEditing(null);
       setNotice(t("Assessment updated.", "تم تعديل التقييم."));
+      if (payload.publish && !wasPublished) showPublished(id, payload.year);
     } finally { setBusy(false); }
+  }
+
+  async function publish(item: Assignment) {
+    const ok = await confirm({
+      title: t(`Publish ${item.title.en} to all Year ${item.year} students now?`, `نشر ${item.title.ar} لكل طلاب السنة ${item.year} الآن؟`),
+      body: t("Students will see it immediately. You can undo this until the first student starts it.", "الطلاب هيشوفوه فوراً. تقدر تتراجع لحد ما أول طالب يبدأه."),
+      confirmLabel: t("Publish now", "انشر الآن"), cancelLabel: t("Not yet", "مش دلوقتي"),
+    });
+    if (!ok) return;
+    await action(async () => {
+      await post(`${admin}/assignments/${item.id}/publish`, {});
+      await reload();
+      showPublished(item.id, item.year);
+    });
+  }
+
+  async function unpublish(item: Assignment) {
+    const ok = await confirm({
+      title: t(`Undo publishing "${item.title.en}"?`, `التراجع عن نشر "${item.title.ar}"؟`),
+      body: t("It goes back to draft and Year students stop seeing it.", "هيرجع مسودة والطلاب مش هيشوفوه."),
+      confirmLabel: t("Undo publish", "تراجع عن النشر"), cancelLabel: t("Keep it published", "خلّيه منشوراً"),
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError("");
+    try {
+      await post(`${admin}/assignments/${item.id}/unpublish`, {});
+      await reload();
+      setBanner((current) => current?.id === item.id ? null : current);
+      setNotice(t("Publishing undone. It is a draft again.", "تم التراجع عن النشر. رجع مسودة."));
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === "assignment_has_activity") {
+        await reload().catch(() => undefined);
+        setUndoMessage({ id: item.id, text: t("A student has already started or submitted this, so publishing can no longer be undone.", "في طالب بدأه أو سلّمه بالفعل، فلا يمكن التراجع عن النشر.") });
+      } else setError(t("The action could not be completed. Check your access and your entries, then try again.", "تعذّر حفظ الإجراء. راجع صلاحياتك والبيانات ثم حاول مرة أخرى."));
+    } finally { setBusy(false); }
+  }
+
+  async function remove(item: Assignment) {
+    const submitted = item.submissionCount ?? 0;
+    const ok = await confirm({
+      title: t(`Delete "${item.title.en}"?`, `حذف "${item.title.ar}"؟`),
+      body: <>
+        <p>{item.publishedAt ? t("Students stop seeing it right away and cannot start or submit it.", "الطلاب مش هيشوفوه فوراً ومش هيقدروا يبدؤوه أو يسلّموه.") : t("This draft moves to the Deleted list.", "المسودة هتنتقل لقائمة المحذوفات.")}</p>
+        <p>{submitted > 0 ? t(`${submitted} student${submitted === 1 ? " has" : "s have"} already submitted it. Their work is kept.`, `${submitted} طالب سلّموه بالفعل. إجاباتهم هتتحفظ.`) : t("No student has submitted it yet.", "لا يوجد طالب سلّمه بعد.")}</p>
+        <p>{t("You can restore it from Deleted for 30 days. After that it is removed permanently, with all submissions and grades.", "تقدر ترجّعه من المحذوفات لمدة 30 يوماً. بعدها بيتحذف نهائياً مع كل الإجابات والدرجات.")}</p></>,
+      confirmLabel: t("Delete", "احذف"), cancelLabel: t("Keep it", "احتفظ به"), tone: "danger",
+    });
+    if (!ok) return;
+    await action(async () => {
+      await post(`${admin}/assignments/${item.id}/delete`, {});
+      await reload();
+      setBanner((current) => current?.id === item.id ? null : current);
+      setEditing((current) => current === item.id ? null : current);
+    }, t("Moved to Deleted. You can restore it for 30 days.", "اتنقل للمحذوفات. تقدر ترجّعه لمدة 30 يوماً."));
+  }
+
+  function restore(item: Assignment) {
+    return action(async () => {
+      await post(`${admin}/assignments/${item.id}/restore`, {});
+      await reload();
+      setHighlight(item.id);
+    }, t("Restored.", "تم الاسترجاع."));
   }
 
   /** Resolves when the server accepted the answers; rejects so the exam view can show its own message. */
@@ -205,6 +321,19 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
   function loadSubmissions(id: string) {
     return get<{ submissions: Submission[] }>(`${admin}/assignments/${id}/submissions`)
       .then((result) => setSubmissions((previous) => ({ ...previous, [id]: result.submissions })));
+  }
+
+  async function overrideMark(submission: Submission, key: string, marks: number | null) {
+    const result = await post<{ submission: Submission }>(`${admin}/submissions/${submission.id}/override`, { key, marks });
+    return result.submission;
+  }
+
+  async function acceptAnswer(item: Assignment, submission: Submission, index: number) {
+    const result = await post<{ changed: number; assignment: Assignment; submissions: Submission[] }>(
+      `${admin}/assignments/${item.id}/accept-answer`, { submissionId: submission.id, index });
+    setData((before) => before ? { ...before, assignments: before.assignments.map((entry) => entry.id === item.id ? { ...entry, ...result.assignment } : entry) } : before);
+    setSubmissions((before) => ({ ...before, [item.id]: result.submissions }));
+    return { changed: result.changed, submissions: result.submissions };
   }
 
   /** Rejects on failure so the grading desk can show the error under its own Save button. */
@@ -221,6 +350,12 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
 
   return <section className="panel cms-editor" aria-labelledby="learning-title">
     <h2 id="learning-title">{t("Learning workspace", "مساحة الدراسة")}</h2>
+    {dialog}
+    {banner && <div className="lx-banner" role="status">
+      <CheckCircle2 size={22} aria-hidden />
+      <p><strong>{t(`Published — Year ${banner.year} students can see it now`, `تم النشر — طلاب السنة ${banner.year} يقدروا يشوفوه دلوقتي`)}</strong></p>
+      <button type="button" className="lx-icon" aria-label={t("Dismiss", "إغلاق")} onClick={() => setBanner(null)}><X size={16} aria-hidden /></button>
+    </div>}
     {notice && <p role="status" className="notice">{notice}</p>}
     {error && <p role="alert" className="error">{error}</p>}
     {busy && <p role="status">{t("Working…", "جاري العمل…")}</p>}
@@ -244,34 +379,59 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
       </details>}
 
       <h3>{t("Assignments and exams", "الواجبات والامتحانات")}</h3>
-      {teacher && <details className="cms-course"><summary>{t("Create an assessment", "أنشئ تقييماً")}</summary>
-        <AssessmentBuilder locale={locale} busy={busy} onSave={createAssessment} />
+      {teacher && <details className="cms-course" open={createOpen} onToggle={(event) => setCreateOpen(event.currentTarget.open)}>
+        <summary>{t("Create an assessment", "أنشئ تقييماً")}</summary>
+        <AssessmentBuilder key={createNonce} locale={locale} busy={busy} onSave={createAssessment} />
       </details>}
-      {data.assignments.length === 0 && <p>{t("No assessments yet.", "لا توجد تقييمات بعد.")}</p>}
-      {data.assignments.map((item) => {
+      {data.assignments.filter((item) => !item.deletedAt).length === 0 && <p>{t("No assessments yet.", "لا توجد تقييمات بعد.")}</p>}
+      {data.assignments.filter((item) => !item.deletedAt).map((item) => {
         const completed = data.submissions?.find((submission) => submission.assignmentId === item.id);
-        return <details className="cms-course" key={item.id}>
-          <summary>{item.title[locale]}{item.durationMinutes ? ` · ${item.durationMinutes} ${t("min", "د")}` : ""}</summary>
+        const untouched = (item.attemptCount ?? 0) === 0 && (item.submissionCount ?? 0) === 0;
+        return <details className={`cms-course${highlight === item.id ? " lx-highlight" : ""}`} key={item.id} id={`lx-assess-${item.id}`}
+          open={opened.has(item.id)} onToggle={(event) => {
+            const isOpen = event.currentTarget.open;
+            setOpened((before) => { if (before.has(item.id) === isOpen) return before; const next = new Set(before); if (isOpen) next.add(item.id); else next.delete(item.id); return next; });
+          }}>
+          <summary>{item.title[locale]}{item.durationMinutes ? ` · ${item.durationMinutes} ${t("min", "د")}` : ""}
+            {teacher && <> <span className={`lx-chip ${item.publishedAt ? "lx-chip-ok" : ""}`}>{item.publishedAt ? t(`Published · Year ${item.year}`, `منشور · السنة ${item.year}`) : t(`Draft · Year ${item.year}`, `مسودة · السنة ${item.year}`)}</span></>}</summary>
           <p className="learning-text">{item.instructions[locale]}</p>
           {item.dueAt && <p>{t("Deadline", "الموعد النهائي")} <bdi>{prettyDate(locale, item.dueAt)}</bdi></p>}
           {teacher ? <>
             <div className="cms-actions">
-              {!item.publishedAt && <button type="button" className="button button-outline" disabled={busy} onClick={() =>
-                void action(async () => { await post(`${admin}/assignments/${item.id}/publish`, {}); await reload(); })}>{t("Publish assessment", "انشر التقييم")}</button>}
+              {!item.publishedAt && <button type="button" className="button button-outline" disabled={busy} onClick={() => void publish(item)}>{t("Publish assessment", "انشر التقييم")}</button>}
+              {item.publishedAt && untouched && <button type="button" className="button button-outline" disabled={busy} onClick={() => void unpublish(item)}><Undo2 size={16} aria-hidden />{t("Undo publish", "تراجع عن النشر")}</button>}
               <button type="button" className="button button-outline" disabled={busy}
                 onClick={() => setEditing(editing === item.id ? null : item.id)}>{editing === item.id ? t("Close editor", "أغلق المحرر") : t("Edit questions", "عدّل الأسئلة")}</button>
               <button type="button" className="button button-outline" disabled={busy}
                 onClick={() => void action(() => loadSubmissions(item.id))}>{t("Load submissions", "عرض الإجابات")}</button>
+              <button type="button" className="button button-outline lx-danger-button" disabled={busy} onClick={() => void remove(item)}><Trash2 size={16} aria-hidden />{t("Delete", "حذف")}</button>
             </div>
+            {item.publishedAt && !untouched && <p className="lx-hint">{t("Publishing can no longer be undone because a student has started or submitted this.", "لا يمكن التراجع عن النشر لأن طالباً بدأ هذا التقييم أو سلّمه.")}</p>}
+            {undoMessage?.id === item.id && <p role="alert" className="error">{undoMessage.text}</p>}
             {editing === item.id && <AssessmentBuilder locale={locale} busy={busy} initial={item}
-              onSave={(payload) => updateAssessment(item.id, payload)} onCancel={() => setEditing(null)} />}
+              onSave={(payload) => updateAssessment(item.id, payload, !!item.publishedAt)} onCancel={() => setEditing(null)} />}
             {submissions[item.id]?.length === 0 && <p>{t("No submissions yet.", "لا توجد إجابات بعد.")}</p>}
-            {submissions[item.id] && submissions[item.id].length > 0 && <GradeDesk locale={locale} assignment={item} submissions={submissions[item.id]} onGrade={grade} />}
+            {submissions[item.id] && submissions[item.id].length > 0 && <GradeDesk locale={locale} assignment={item} submissions={submissions[item.id]} onGrade={grade} focusId={focus?.assignmentId === item.id ? focus.submissionId : undefined}
+              onOverride={overrideMark} onAccept={(submission, index) => acceptAnswer(item, submission, index)} />}
           </> : <StudentAssessment locale={locale} item={item} submission={completed} offset={offset} busy={busy}
             onStart={() => void action(async () => { await post(`${learning}/assignments/${item.id}/start`, {}); await reload(); })}
             onSubmit={(answers, paste) => submitAnswers(item, answers, paste)} />}
         </details>;
       })}
+      {teacher && data.assignments.some((item) => item.deletedAt) && <details className="cms-course lx-deleted">
+        <summary>{t(`Deleted (${data.assignments.filter((item) => item.deletedAt).length})`, `المحذوفات (${data.assignments.filter((item) => item.deletedAt).length})`)}</summary>
+        <ul className="lx-deleted-list">
+          {data.assignments.filter((item) => item.deletedAt).map((item) => <li key={item.id}>
+            <div>
+              <strong>{item.title[locale]}</strong>
+              <p className="lx-hint">{t(`Year ${item.year} · ${item.submissionCount ?? 0} submission${item.submissionCount === 1 ? "" : "s"} kept`, `السنة ${item.year} · ${item.submissionCount ?? 0} تسليم محفوظ`)}
+                {" · "}{t("deleted on", "حُذف في")} <bdi>{prettyDate(locale, item.deletedAt!)}</bdi>
+                {" · "}{t("removed permanently on", "يُحذف نهائياً في")} <bdi>{item.purgeAt ? prettyDate(locale, item.purgeAt) : ""}</bdi></p>
+            </div>
+            <button type="button" className="button button-small button-outline" disabled={busy} onClick={() => void restore(item)}><ArchiveRestore size={15} aria-hidden />{t("Restore", "استرجاع")}</button>
+          </li>)}
+        </ul>
+      </details>}
     </>}
   </section>;
 }

@@ -66,23 +66,26 @@ function fmt(seconds: number) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
 
+// Faint static copies (percent of the frame from the top-left): spread over the whole picture, like the stamp on images and PDFs.
 const FAINT_SPOTS = [
-  { x: 4, y: 8 }, { x: 46, y: 22 }, { x: 8, y: 66 }, { x: 48, y: 84 },
+  { x: 4, y: 8 }, { x: 52, y: 8 }, { x: 28, y: 26 }, { x: 4, y: 44 }, { x: 52, y: 44 }, { x: 28, y: 62 }, { x: 4, y: 80 }, { x: 52, y: 80 },
 ];
 
 /**
- * Forensic overlay, deliberately light: one slowly drifting label (student ID + time, ~25 %) and four very faint
- * (~8 %) static copies spread over the frame so cropping a corner does not remove the mark. No name or email.
+ * Forensic overlay, balanced to match the stamp on images and PDFs: one slowly drifting label (student ID + time,
+ * ~38 %) and eight faint (~13 %) static copies spread over the frame so cropping a corner does not remove the mark.
+ * Same wording and typography as the materials; no name or email.
  * Moves with a CSS transform transition only and updates its text through a ref: no React state, no layout.
  */
 function ForensicWatermark({ info }: { info: WatermarkInfo }) {
   const tagRef = useRef<HTMLElement>(null);
   const text = info.label ?? info.id;
+  const [faintText] = useState(() => `${text} · ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`);
   useEffect(() => {
     const tag = tagRef.current;
     if (!tag) return;
     let timer = 0;
-    const stamp = () => new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+    const stamp = () => `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`;
     const hop = () => {
       tag.textContent = `${text} · ${stamp()}`;
       tag.style.setProperty("--wx", String(2 + Math.random() * 38));
@@ -96,7 +99,7 @@ function ForensicWatermark({ info }: { info: WatermarkInfo }) {
   return (
     <div className="sv-wm" aria-hidden>
       {FAINT_SPOTS.map((spot, index) => (
-        <bdi key={index} dir="ltr" className="sv-wm-faint" style={{ left: `${spot.x}%`, top: `${spot.y}%` }}>{text}</bdi>
+        <bdi key={index} dir="ltr" className="sv-wm-faint" style={{ left: `${spot.x}%`, top: `${spot.y}%` }}>{faintText}</bdi>
       ))}
       <bdi ref={tagRef} dir="ltr" className="sv-wm-tag" />
     </div>

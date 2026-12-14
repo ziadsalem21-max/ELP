@@ -80,9 +80,11 @@ const cacheMaxFileBytes = 40 * 1024 * 1024;
 const inflight = new Map<string, Promise<Buffer>>();
 let cacheReady: Promise<unknown> | null = null;
 
+/** Bump when the stamp's look or content changes, so copies cached with the old design are never served. */
+export const stampDesign = "balanced-v3";
 const safePart = (value: string) => value.replace(/[^A-Za-z0-9-]/g, "");
 export type StampCacheKey = { userId: string; materialId: string; version: string; variant: "viewer" | "full" };
-const cacheName = (k: StampCacheKey) => `${safePart(k.userId)}_${safePart(k.materialId)}_${createHash("sha256").update(k.version).digest("hex").slice(0, 16)}_${k.variant}.bin`;
+const cacheName = (k: StampCacheKey) => `${safePart(k.userId)}_${safePart(k.materialId)}_${createHash("sha256").update(`${stampDesign}|${k.version}`).digest("hex").slice(0, 16)}_${k.variant}.bin`;
 
 async function sweepCache() {
   const entries: { path: string; size: number; at: number }[] = [];
@@ -148,19 +150,15 @@ function safeText(value: string) {
   }).join("");
 }
 
-export function maskEmail(email: string) {
-  const [local, domain] = email.split("@");
-  if (!local || !domain) return "";
-  return `${Array.from(local).slice(0, 2).join("")}***@${Array.from(domain)[0]}***`;
-}
+const stampDate = (now: Date) => now.toISOString().slice(0, 16).replace("T", " ");
 
-export function stampText(publicId: string, email: string, now = new Date()) {
-  const date = now.toISOString().slice(0, 16).replace("T", " ");
-  return safeText(`${publicId} · ${maskEmail(email)} · ${date} UTC`);
+/** Decision 8: the student's ID and the time, nothing else (no name, no email). */
+export function stampText(publicId: string, now = new Date()) {
+  return safeText(`${publicId} · ${stampDate(now)} UTC`);
 }
 
 export function teacherStampText(now = new Date()) {
-  return safeText(`Teacher preview · ${now.toISOString().slice(0, 16).replace("T", " ")} UTC`);
+  return safeText(`Teacher preview · ${stampDate(now)} UTC`);
 }
 
 /** Opens a PDF only to check it can later be stamped. Throws a DomainError for unreadable, encrypted or huge files. */
@@ -177,13 +175,17 @@ export async function inspectPdf(bytes: Uint8Array) {
   }
 }
 
+/** Eight copies in staggered rows (fractions of width and height from the top-left of the reader's view). */
+const gridSpots = [[0.26, 0.1], [0.74, 0.1], [0.5, 0.26], [0.26, 0.42], [0.74, 0.42], [0.5, 0.58], [0.26, 0.74], [0.74, 0.74]] as const;
+
 export async function stampPdf(bytes: Uint8Array, text: string) {
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
   // A student's copy never carries document-level scripts or launch actions, whoever uploaded the original.
   for (const key of ["OpenAction", "AA"]) pdf.catalog.delete(PDFName.of(key));
   pdf.catalog.lookupMaybe(PDFName.of("Names"), PDFDict)?.delete(PDFName.of("JavaScript"));
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  const ink = rgb(0.32, 0.32, 0.36);
+  const font = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const ink = rgb(0.2, 0.2, 0.24);
+  const halo = rgb(1, 1, 1);
   for (const page of pdf.getPages()) {
     const box = page.getCropBox();
     const turn = ((page.getRotation().angle % 360) + 360) % 360;
@@ -198,24 +200,24 @@ export async function stampPdf(bytes: Uint8Array, text: string) {
       if (turn === 270) return { x: box.x + vy, y: box.y + box.height - vx };
       return { x: box.x + vx, y: box.y + vy };
     };
-    // Text centred on a view point and turned by `tilt` degrees counter-clockwise as the reader sees it.
+    // Text centred on a view point and turned by `tilt` degrees counter-clockwise as the reader sees it. A white halo
+    // under the dark ink keeps it readable on dark scans and on white paper alike.
     const draw = (centreX: number, centreY: number, size: number, tilt: number, opacity: number) => {
       const half = font.widthOfTextAtSize(text, size) / 2;
       const rad = (tilt * Math.PI) / 180;
-      const at = place(centreX - half * Math.cos(rad), centreY - half * Math.sin(rad));
-      page.drawText(text, { x: at.x, y: at.y, size, font, color: ink, opacity, rotate: degrees(tilt + turn) });
+      const shift = Math.max(0.5, size / 16);
+      for (const [dx, dy, color, alpha] of [[-shift, -shift, halo, opacity * 0.9], [shift, shift, halo, opacity * 0.9], [0, 0, ink, opacity]] as const) {
+        const at = place(centreX - half * Math.cos(rad) + dx, centreY - half * Math.sin(rad) + dy);
+        page.drawText(text, { x: at.x, y: at.y, size, font, color, opacity: alpha, rotate: degrees(tilt + turn) });
+      }
     };
-    const small = Math.min(11, Math.max(6.5, shortSide / 62));
-    const edge = small * 1.6;
-    const fit = (size: number) => Math.min(size, (viewWidth * 0.8) / Math.max(1, font.widthOfTextAtSize(text, 1)));
-    // Header and footer lines are drawn twice, slightly shifted, so cropping one margin leaves the other.
-    draw(viewWidth / 2, viewHeight - edge, fit(small), 0, 0.5);
-    draw(viewWidth / 2, edge, fit(small), 0, 0.5);
-    draw(viewWidth * 0.5, viewHeight - edge * 2.3, fit(small), 0, 0.28);
-    draw(viewWidth * 0.5, edge * 2.3, fit(small), 0, 0.28);
-    // Faint diagonals through the body.
-    const large = fit(Math.min(20, Math.max(9, shortSide / 30)));
-    for (const [fx, fy] of [[0.5, 0.2], [0.5, 0.5], [0.5, 0.8]]) draw(viewWidth * fx, viewHeight * fy, large, 33, 0.14);
+    const fit = (size: number, share: number) => Math.min(size, (viewWidth * share) / Math.max(1, font.widthOfTextAtSize(text, 1)));
+    // One main label, lower centre, clearly readable; its size follows the page.
+    const main = fit(Math.max(9, shortSide / 38), 0.8);
+    draw(viewWidth / 2, Math.max(main * 1.8, viewHeight * 0.045), main, 0, 0.34);
+    // Eight small, faint copies spread over the whole page, so a crop still carries the mark.
+    const small = fit(Math.max(7.5, shortSide / 52), 0.46);
+    for (const [fx, fy] of gridSpots) draw(viewWidth * fx, viewHeight * (1 - fy), small, 28, 0.14);
   }
   return pdf.save({ useObjectStreams: false });
 }
@@ -224,26 +226,25 @@ const xml = (value: string) => value.replace(/[&<>"']/g, (char) => `&#${char.cha
 
 function overlay(width: number, height: number, text: string) {
   const short = Math.min(width, height);
-  const small = Math.max(11, Math.round(short / 52));
-  const large = Math.max(14, Math.round(short / 24));
   const safe = xml(text);
-  // Light text with a dark offset copy stays readable over both white boards and dark photographs.
-  const line = (x: number, y: number, size: number, opacity: number, rotate = 0) => {
+  const advance = 0.64; // average glyph width of the bold sans face, in em
+  const fit = (size: number, share: number) => Math.min(size, (width * share) / (Math.max(1, text.length) * advance));
+  // Light text with a dark outline, drawn as one group so the opacity applies to the pair: readable on white and on black.
+  const label = (x: number, y: number, size: number, opacity: number, rotate = 0) => {
     const turn = rotate ? ` transform="rotate(${rotate} ${x} ${y})"` : "";
-    const attrs = `x="${x}" y="${y}" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="700" font-size="${size}"${turn}`;
-    return `<text ${attrs} fill="#000" fill-opacity="${opacity * 0.7}" dx="${Math.max(1, size / 14)}" dy="${Math.max(1, size / 14)}">${safe}</text>`
-      + `<text ${attrs} fill="#fff" fill-opacity="${opacity}">${safe}</text>`;
+    const attrs = `x="${x}" y="${y}" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="700" font-size="${size}"`;
+    const outline = Math.max(1.2, size / 7);
+    return `<g opacity="${opacity}"${turn}>`
+      + `<text ${attrs} fill="#000" fill-opacity="0.6" stroke="#000" stroke-opacity="0.6" stroke-width="${outline}" stroke-linejoin="round">${safe}</text>`
+      + `<text ${attrs} fill="#fff">${safe}</text></g>`;
   };
   const parts: string[] = [];
-  parts.push(line(width / 2, small * 1.6, small, 0.62), line(width / 2, height - small * 0.9, small, 0.62));
-  parts.push(line(width / 2, small * 3.6, small, 0.3), line(width / 2, height - small * 2.9, small, 0.3));
-  // Tiled diagonals: every region of the picture carries the stamp, so a crop still shows it.
-  const stepY = large * 4.6;
-  const stepX = Math.max(width / 2, large * Math.max(1, text.length) * 0.62 * 1.08);
-  let row = 0;
-  for (let y = stepY / 2; y < height + stepY; y += stepY, row += 1) {
-    for (let x = row % 2 ? stepX / 2 : 0; x < width + stepX; x += stepX) parts.push(line(x, y, large, 0.2, -28));
-  }
+  // Eight small, faint copies spread over the whole picture (a crop still shows the mark).
+  const small = fit(Math.max(11, Math.round(short / 38)), 0.46);
+  for (const [fx, fy] of gridSpots) parts.push(label(Math.round(width * fx), Math.round(height * fy), Math.round(small), 0.14, -28));
+  // One main label, lower centre, clearly readable; its size follows the picture.
+  const main = Math.round(fit(Math.max(14, short / 30), 0.84));
+  parts.push(label(Math.round(width / 2), Math.round(height - main * 1.5), main, 0.34));
   return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${parts.join("")}</svg>`);
 }
 

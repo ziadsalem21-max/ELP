@@ -17,3 +17,16 @@ CVE-2026-6653 exp:2027-02-28
 # templates, no file_server browse, no encode/replace-response modules), so the vulnerable parser is not reachable.
 # Bump the Caddy image when 2.11.10 or a rebuild is published, then delete this entry.
 CVE-2026-78661 exp:2027-01-15
+
+# Round 3 scan (14 Dec 2026): the caddy:2.11.9-alpine image has not been republished since 13 Nov 2026, so its Alpine packages and the
+# Caddy binary carry fixes that only a rebuilt upstream image (or a local `apk upgrade` layer) can pick up. Reachability in our setup:
+#  - CVE-2026-140044 (busybox, busybox-binsh, ssl_client): no shell or busybox applet is exposed; the container has no listener besides Caddy.
+#  - CVE-2026-107494, CVE-2026-124709 (OpenSSL libcrypto3/libssl3 3.5.9): Caddy terminates TLS with Go's crypto/tls, not libssl; only
+#    busybox's ssl_client links OpenSSL and it is never run.
+#  - CVE-2026-116591 (github.com/klauspost/compress 1.20.1 inside the Caddy binary): used by Caddy's `encode` directive, which neither
+#    Caddyfile uses (no compression of untrusted input).
+# Remove these four lines when Caddy 2.11.10 (or a rebuilt 2.11.9-alpine) is published and the pinned digest in compose.yml is bumped.
+CVE-2026-140044 exp:2027-01-15
+CVE-2026-107494 exp:2027-01-15
+CVE-2026-124709 exp:2027-01-15
+CVE-2026-116591 exp:2027-01-15

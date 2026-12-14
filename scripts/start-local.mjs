@@ -239,8 +239,8 @@ async function main() {
     launchCompose(["up", "-d", "--no-deps", "--wait", "db", "storage", "api", "media-worker"]);
     const ledger = launchCompose(["exec", "-T", "db", "psql", "-U", "ziad", "-d", "ziad", "-Atc",
       "SELECT count(*) FROM payment_approval"], true);
-    // Monthly claim + walk-in, plus the yearly claim and yearly walk-in added on 19 Nov 2026.
-    if (ledger !== "4") throw new Error("Expected four persisted approvals after restart.");
+    // Monthly claim + walk-in, plus the yearly claim and yearly walk-in added on 19 Nov 2026, plus the three walk-in students of the round 3 assessments block.
+    if (ledger !== "7") throw new Error("Expected seven persisted approvals after restart.");
     const audit = launchCompose(["exec", "-T", "db", "psql", "-U", "ziad", "-d", "ziad", "-Atc",
       "SELECT count(*) FROM access_audit"], true);
     if (audit !== "7") throw new Error("Expected seven access audit entries after restart.");

@@ -17,9 +17,11 @@ export type Question =
   | { kind: "mcq"; section?: Section; prompt: string; options: string[]; correct?: number; marks: number }
   | { kind: "complete"; prompt: string; accepted?: string[]; marks: number }
   | { kind: "find_mistake"; prompt: string; accepted?: { wrong: string; correction: string }[]; marks: number }
-  | { kind: "punctuation"; prompt: string; correct?: string; marks: number }
+  | { kind: "punctuation"; prompt: string; correct?: string; accepted?: string[]; marks: number }
+  | { kind: "rewrite"; prompt: string; word: string; accepted?: string[]; marks: number }
   | { kind: "translation"; direction: "en-ar" | "ar-en"; source: string; model?: string; marks: number }
   | { kind: "writing"; writingKind: WritingKind; prompt: string; minWords?: number; maxWords?: number; marks: number }
+  | { kind: "novel"; prompt: string; novel?: string; minWords?: number; maxWords?: number; model?: string; marks: number }
   | { kind: "reading"; passage: string; items: ReadingItem[]; marks?: number };
 
 export type QuestionKind = Question["kind"];
@@ -41,6 +43,11 @@ export type Assignment = {
   questionCount?: number;
   totalMarks?: number;
   attempt?: { startedAt: string; deadlineAt: string | null } | null;
+  /** Teacher payload only. */
+  deletedAt?: string | null;
+  purgeAt?: string | null;
+  submissionCount?: number;
+  attemptCount?: number;
 };
 
 export type Submission = {
@@ -61,7 +68,37 @@ export type Submission = {
   manualMarks: Record<string, number> | null;
   earnedMarks: number | null;
   startedAt: string | null;
+  /** Teacher payload only: overrides keyed "i" or "i.j", the automatic detail before them, and who changed what. */
+  overrides?: Record<string, number>;
+  rawAutoDetail?: (number | null | (number | null)[])[] | null;
+  overrideLog?: { key: string; from: number | null; to: number | null; by: string | null; at: string }[];
 };
+
+/** A gap in a "complete" sentence: 2+ underscores, 4+ dots, or the ellipsis character. */
+const gapPattern = /_{2,}|[.…]*…[.…]*|\.{4,}/;
+export const gapCount = (value: string) => (value.match(new RegExp(gapPattern.source, "g")) ?? []).length;
+/** Splits a sentence around its (first) gap; null when it has none. */
+export function splitGap(value: string): [string, string] | null {
+  const match = gapPattern.exec(value);
+  if (!match) return null;
+  return [value.slice(0, match.index), value.slice(match.index + match[0].length)];
+}
+
+const unify = (value: string) => value.normalize("NFKC").replace(/[‘’‛ʼ]/g, "'").replace(/[“”„]/g, '"')
+  .trim().replace(/\s+/g, " ").toLowerCase();
+/** The comparison the server uses to mark a rewrite. */
+export const foldRewrite = (value: string) => unify(value).replace(/[.!?]+$/, "").trim();
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Whole-word check, as the server does it. */
+export function containsWord(answer: string, word: string) {
+  const target = unify(word);
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- every regex metacharacter of the teacher's word is escaped by escapeRegex above, and the pattern has no nested quantifier
+  return target !== "" && new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(target)}(?![\\p{L}\\p{N}])`, "u").test(unify(answer));
+}
+/** Used only to count "N other students wrote the same"; the server is the judge. */
+export const foldAnswer = (item: Question, value: string) => item.kind === "rewrite" ? foldRewrite(value)
+  : item.kind === "complete" ? value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase()
+    : value.normalize("NFKC").trim().replace(/\s+/g, " ");
 
 export function questionMarks(item: Question): number {
   if (item.kind === "reading") return item.items.reduce((sum, entry) => sum + entry.marks, 0);
@@ -76,7 +113,7 @@ export function totalMarks(questions: Question[]) {
 export function manualSlots(questions: Question[]) {
   const slots: { key: string; max: number; index: number; item?: number }[] = [];
   questions.forEach((item, index) => {
-    if (item.kind === "text" || item.kind === "translation" || item.kind === "writing") slots.push({ key: String(index), max: questionMarks(item), index });
+    if (item.kind === "text" || item.kind === "translation" || item.kind === "writing" || item.kind === "novel") slots.push({ key: String(index), max: questionMarks(item), index });
     if (item.kind === "reading") item.items.forEach((entry, at) => {
       if (entry.kind === "short") slots.push({ key: `${index}.${at}`, max: entry.marks, index, item: at });
     });

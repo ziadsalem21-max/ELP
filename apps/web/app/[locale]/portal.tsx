@@ -96,6 +96,12 @@ function TeacherPanel({ locale, verified, refreshUser }: { locale: Locale; verif
   const [confirm, dialog] = useConfirm();
   const rejectReason = useRef("");
   const [area, setArea] = useState<"payments" | "students" | "website" | "learning" | "support" | "media">("payments");
+  // Deep link back from other teacher pages, e.g. /teacher?area=students.
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get("area");
+    if (wanted === "students") setArea("students");
+    else if (wanted === "learning") { setArea("learning"); setOpenedLearning(true); }
+  }, []);
   const [openedEditor, setOpenedEditor] = useState(false);
   const [openedLearning, setOpenedLearning] = useState(false);
   const [openedSupport, setOpenedSupport] = useState(false);

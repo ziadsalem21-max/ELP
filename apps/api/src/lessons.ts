@@ -507,7 +507,8 @@ let lastSweep = 0;
 
 /** Removes every object under a lesson's storage prefix (uploads and HLS renditions). */
 async function purgePrefix(prefix: string) {
-  if (!/^lessons\/[0-9a-f-]{36}\/$/.test(prefix)) throw new Error("unsafe_cleanup_prefix");
+  // A lesson prefix, or one asset's prefix inside it (a canceled upload).
+  if (!/^lessons\/[0-9a-f-]{36}\/(?:[0-9a-f-]{36}\/)?$/.test(prefix)) throw new Error("unsafe_cleanup_prefix");
   let token: string | undefined;
   do {
     const page = await s3.send(
@@ -538,6 +539,50 @@ export async function sweepMediaCleanup() {
       ).catch(() => {});
     }
   }
+}
+
+/**
+ * Decision 7: cancel the lesson's pending video at any stage (uploading, paused, queued, processing, or failed).
+ * The asset, its job and its upload row are deleted in one transaction. A worker that is mid-job finds its job gone
+ * at the next lease renewal (at most ~5 s), kills FFmpeg and deletes what it already wrote. The stored original and
+ * any partial HLS output are purged right away and once more after the worker had time to notice. The published
+ * video (current_asset_id) is never touched.
+ */
+export async function cancelPendingVideo(id: string) {
+  const removed = await transaction(async (tx) => {
+    const lesson = await lockLesson(tx, id);
+    if (!lesson.pending_asset_id) throw new DomainError(409, "lesson_no_pending_upload");
+    const { rows } = await tx.query<{ id: string; status: Status }>(
+      "SELECT id,status FROM media_asset WHERE id=$1 AND lesson_id=$2 FOR UPDATE", [lesson.pending_asset_id, id],
+    );
+    // A finished replacement is not an upload in progress: it is published through its own button.
+    if (!rows.length || rows[0].status === "ready") throw new DomainError(409, "lesson_no_pending_upload");
+    const assetId = rows[0].id;
+    const uploads = (await tx.query<UploadRow>(`SELECT ${uploadColumns} FROM media_upload WHERE asset_id=$1`, [assetId])).rows;
+    await tx.query("UPDATE lesson SET pending_asset_id=NULL,updated_at=clock_timestamp() WHERE id=$1", [id]);
+    await tx.query("DELETE FROM media_upload WHERE asset_id=$1", [assetId]);
+    await tx.query("DELETE FROM media_job WHERE asset_id=$1", [assetId]);
+    await tx.query("DELETE FROM media_asset WHERE id=$1", [assetId]);
+    const prefix = `lessons/${id}/${assetId}/`;
+    await tx.query("INSERT INTO media_cleanup(prefix,reason) VALUES ($1,'upload_canceled') ON CONFLICT DO NOTHING", [prefix]);
+    return { uploads, prefix, previous: rows[0].status };
+  });
+  for (const upload of removed.uploads) await abortMultipart(upload);
+  const purge = async () => {
+    await purgePrefix(removed.prefix);
+    await db.query("DELETE FROM media_cleanup WHERE prefix=$1", [removed.prefix]);
+  };
+  let storage: "removed" | "pending_cleanup" = "removed";
+  try {
+    await purge();
+  } catch {
+    console.error("media_cancel_cleanup_deferred");
+    storage = "pending_cleanup";
+  }
+  // The worker notices within one lease renewal (5 s) and then deletes its own partial uploads; sweep again after that.
+  setTimeout(() => void purge().catch(() => console.warn("media_cancel_cleanup_deferred")), 20_000).unref();
+  const lesson = await teacherLesson(db, id);
+  return { lesson, stage: removed.previous, storage, hasVideo: Boolean(lesson.currentAssetId) };
 }
 
 export async function deleteLesson(id: string) {

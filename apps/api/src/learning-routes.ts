@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import {
+  acceptAnswerForAll, acceptInput, deleteAssignment, overrideInput, overrideSubmission, restoreAssignment, unpublishAssignment,
   announcementInput, assignmentInput, changeTicketStatus, createAnnouncement, createAssignment, createTicket,
   getAssignmentSubmissions, getStudentLearning, getTeacherLearning, getTicket, gradeInput, gradeSubmission, startAssignment, updateAssignment,
   listTickets, messageInput, newTicketInput, publishAnnouncement, publishAssignment, replyTicket,
@@ -60,21 +61,50 @@ export function teacherLearningRoutes(authorize: Authorize, parse: ParseBody) {
     announcement: await publishAnnouncement(c.get("actorId"), routeId(c, "announcement_not_found")),
   }));
   routes.post("/assignments", async (c) => {
+    await limit(c, { key: "learning-create", ...perHour(60), subject: c.get("actorId") });
+    const key = c.req.header("idempotency-key");
+    if (key !== undefined && !/^[a-z0-9_-]{8,128}$/i.test(key)) throw new DomainError(422, "invalid_idempotency_key");
     const input = await parse(c, assignmentInput);
-    return c.json({ assignment: await createAssignment(c.get("actorId"), input) }, 201);
+    const { assignment, replayed } = await createAssignment(c.get("actorId"), input, key);
+    return c.json({ assignment, replayed }, replayed ? 200 : 201);
   });
   routes.post("/assignments/:id/update", async (c) => {
+    await limit(c, { key: "learning-update", ...perHour(240), subject: c.get("actorId") });
     const id = routeId(c, "assignment_not_found");
     const input = await parse(c, assignmentInput);
     return c.json({ assignment: await updateAssignment(c.get("actorId"), id, input) });
   });
-  routes.post("/assignments/:id/publish", async (c) => c.json({
-    assignment: await publishAssignment(c.get("actorId"), routeId(c, "assignment_not_found")),
-  }));
+  routes.post("/assignments/:id/publish", async (c) => {
+    await limit(c, { key: "learning-publish", ...perHour(120), subject: c.get("actorId") });
+    return c.json({ assignment: await publishAssignment(c.get("actorId"), routeId(c, "assignment_not_found")) });
+  });
+  routes.post("/assignments/:id/unpublish", async (c) => {
+    await limit(c, { key: "learning-publish", ...perHour(120), subject: c.get("actorId") });
+    return c.json({ assignment: await unpublishAssignment(c.get("actorId"), routeId(c, "assignment_not_found")) });
+  });
+  routes.post("/assignments/:id/delete", async (c) => {
+    await limit(c, { key: "learning-delete", ...perHour(60), subject: c.get("actorId") });
+    return c.json({ assignment: await deleteAssignment(c.get("actorId"), routeId(c, "assignment_not_found")) });
+  });
+  routes.post("/assignments/:id/restore", async (c) => {
+    await limit(c, { key: "learning-delete", ...perHour(60), subject: c.get("actorId") });
+    return c.json({ assignment: await restoreAssignment(c.get("actorId"), routeId(c, "assignment_not_found")) });
+  });
+  routes.post("/assignments/:id/accept-answer", async (c) => {
+    await limit(c, { key: "learning-accept", ...perHour(120), subject: c.get("actorId") });
+    const id = routeId(c, "assignment_not_found");
+    return c.json(await acceptAnswerForAll(c.get("actorId"), id, await parse(c, acceptInput)));
+  });
+  routes.post("/submissions/:id/override", async (c) => {
+    await limit(c, { key: "learning-override", ...perHour(600), subject: c.get("actorId") });
+    const id = routeId(c, "submission_not_found");
+    return c.json({ submission: await overrideSubmission(c.get("actorId"), id, await parse(c, overrideInput)) });
+  });
   routes.get("/assignments/:id/submissions", async (c) => c.json({
     submissions: await getAssignmentSubmissions(routeId(c, "assignment_not_found")),
   }));
   routes.post("/submissions/:id/grade", async (c) => {
+    await limit(c, { key: "learning-grade", ...perHour(600), subject: c.get("actorId") });
     const id = routeId(c, "submission_not_found");
     const input = await parse(c, gradeInput);
     return c.json({ submission: await gradeSubmission(c.get("actorId"), id, input) });

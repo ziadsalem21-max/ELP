@@ -1,14 +1,15 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
-  ArrowDown, ArrowUp, BookOpen, Bug, Languages, ListChecks, PenLine, Pilcrow, Plus, TextCursorInput, Trash2,
+  ArrowDown, ArrowUp, BookMarked, BookOpen, Bug, Languages, ListChecks, PenLine, Pilcrow, Plus, Repeat2, TextCursorInput, Trash2,
 } from "lucide-react";
 import { ApiError } from "../../lib/api";
 import { localized, type Locale } from "../../lib/content";
 import { useConfirm } from "./confirm-dialog";
+import { GapSentence } from "./learning-exam";
 import {
-  questionMarks, sectionKeys, sectionLabel, totalMarks, writingKinds, writingLabel,
+  containsWord, gapCount, questionMarks, sectionKeys, sectionLabel, totalMarks, writingKinds, writingLabel,
   type Assignment, type Copy, type Question, type QuestionKind, type ReadingItem,
 } from "./learning-model";
 import "./learning.css";
@@ -25,8 +26,10 @@ const pickerKinds: { kind: Exclude<QuestionKind, "text" | "choice">; icon: typeo
   { kind: "complete", icon: TextCursorInput, en: "Complete", ar: "أكمل" },
   { kind: "find_mistake", icon: Bug, en: "Find the mistake", ar: "استخرج الخطأ" },
   { kind: "punctuation", icon: Pilcrow, en: "Punctuation", ar: "علامات الترقيم" },
+  { kind: "rewrite", icon: Repeat2, en: "Rewrite", ar: "أعد الكتابة" },
   { kind: "translation", icon: Languages, en: "Translation", ar: "ترجمة" },
   { kind: "writing", icon: PenLine, en: "Writing", ar: "كتابة" },
+  { kind: "novel", icon: BookMarked, en: "Novel question", ar: "سؤال القصة" },
   { kind: "reading", icon: BookOpen, en: "Reading passage", ar: "قطعة" },
 ];
 
@@ -41,7 +44,9 @@ function blankQuestion(kind: (typeof pickerKinds)[number]["kind"]): Question {
     case "mcq": return { kind, prompt: "", options: ["", "", "", ""], correct: 0, marks: 1 };
     case "complete": return { kind, prompt: "", accepted: [""], marks: 1 };
     case "find_mistake": return { kind, prompt: "", accepted: [{ wrong: "", correction: "" }], marks: 1 };
-    case "punctuation": return { kind, prompt: "", correct: "", marks: 1 };
+    case "punctuation": return { kind, prompt: "", correct: "", accepted: [], marks: 1 };
+    case "rewrite": return { kind, prompt: "", word: "", accepted: [""], marks: 1 };
+    case "novel": return { kind, prompt: "", novel: "", model: "", marks: 3 };
     case "translation": return { kind, direction: "en-ar", source: "", model: "", marks: 2 };
     case "writing": return { kind, writingKind: "paragraph", prompt: "", marks: 5 };
     case "reading": return { kind, passage: "", items: [{ kind: "mcq", prompt: "", options: ["", "", "", ""], correct: 0, marks: 1 }] };
@@ -64,7 +69,7 @@ function findProblems(question: Question, t: Translate): string[] {
   switch (question.kind) {
     case "mcq": need(filled(question.prompt), "Write the question.", "اكتب السؤال."); options(question.options); break;
     case "complete":
-      need(question.prompt.includes("____"), "The sentence needs a ____ gap.", "الجملة محتاجة فراغ ____.");
+      need(gapCount(question.prompt) === 1, "The sentence needs exactly one gap (type dots ...... or ____).", "الجملة محتاجة فراغ واحد بالظبط (اكتب نقط ...... أو ____).");
       need(question.accepted?.some(filled) ?? false, "Add at least one accepted answer.", "أضف إجابة مقبولة واحدة على الأقل.");
       break;
     case "find_mistake":
@@ -75,6 +80,17 @@ function findProblems(question: Question, t: Translate): string[] {
     case "punctuation":
       need(filled(question.prompt), "Write the unpunctuated sentence.", "اكتب الجملة بدون ترقيم.");
       need(filled(question.correct), "Write the correct version.", "اكتب النسخة الصحيحة.");
+      break;
+    case "rewrite":
+      need(filled(question.prompt), "Write the sentence to rewrite.", "اكتب الجملة المطلوب إعادة كتابتها.");
+      need(filled(question.word), "Write the word the student must use.", "اكتب الكلمة المطلوب استخدامها.");
+      need(question.accepted?.some(filled) ?? false, "Add at least one accepted rewrite.", "أضف إعادة كتابة مقبولة واحدة على الأقل.");
+      need((question.accepted ?? []).filter(filled).every((entry) => !filled(question.word) || containsWord(entry, question.word)),
+        "Every accepted rewrite must contain the given word.", "كل إعادة كتابة مقبولة لازم تحتوي الكلمة المعطاة.");
+      break;
+    case "novel":
+      need(filled(question.prompt), "Write the question.", "اكتب السؤال.");
+      need(!question.minWords || !question.maxWords || question.minWords <= question.maxWords, "Minimum words exceeds the maximum.", "الحد الأدنى للكلمات أكبر من الأقصى.");
       break;
     case "translation": need(filled(question.source), "Write the text to translate.", "اكتب النص المراد ترجمته."); break;
     case "writing":
@@ -105,7 +121,16 @@ function clean(question: Question): Question {
       ...question, prompt: trim(question.prompt),
       accepted: (question.accepted ?? []).map((pair) => ({ wrong: trim(pair.wrong), correction: trim(pair.correction) })).filter((pair) => pair.wrong && pair.correction),
     };
-    case "punctuation": return { ...question, prompt: trim(question.prompt), correct: trim(question.correct ?? "") };
+    case "punctuation": {
+      const accepted = (question.accepted ?? []).map(trim).filter(Boolean);
+      const { accepted: _drop, ...rest } = question;
+      return { ...rest, prompt: trim(question.prompt), correct: trim(question.correct ?? ""), ...(accepted.length ? { accepted } : {}) };
+    }
+    case "rewrite": return { ...question, prompt: trim(question.prompt), word: trim(question.word), accepted: (question.accepted ?? []).map(trim).filter(Boolean) };
+    case "novel": {
+      const { model, novel, ...rest } = question;
+      return { ...rest, prompt: trim(question.prompt), ...(trim(novel ?? "") ? { novel: trim(novel ?? "") } : {}), ...(trim(model ?? "") ? { model: trim(model ?? "") } : {}) };
+    }
     case "translation": {
       const { model, ...rest } = question;
       return { ...rest, source: trim(question.source), ...(trim(model ?? "") ? { model: trim(model ?? "") } : {}) };
@@ -132,14 +157,14 @@ function MarksField({ value, onChange, t }: { value: number; onChange: (value: n
   </Field>;
 }
 
-function StringList({ label, values, onChange, add, t }: {
-  label: string; values: string[]; onChange: (next: string[]) => void; add: string; t: Translate;
+function StringList({ label, values, onChange, add, t, optional = false }: {
+  label: string; values: string[]; onChange: (next: string[]) => void; add: string; t: Translate; optional?: boolean;
 }) {
   return <div className="lx-list" role="group" aria-label={label}>
     <span className="lx-list-title">{label}</span>
     {values.map((value, index) => <div className="lx-row" key={index}>
       <input value={value} aria-label={`${label} ${index + 1}`} onChange={(event) => onChange(values.map((item, at) => at === index ? event.target.value : item))} />
-      {values.length > 1 && <button type="button" className="lx-icon" aria-label={t("Remove", "احذف")}
+      {(optional || values.length > 1) && <button type="button" className="lx-icon" aria-label={t("Remove", "احذف")}
         onClick={() => onChange(values.filter((_, at) => at !== index))}><Trash2 size={16} aria-hidden /></button>}
     </div>)}
     <button type="button" className="button button-small button-outline" onClick={() => onChange([...values, ""])}><Plus size={15} aria-hidden />{add}</button>
@@ -185,8 +210,13 @@ function Editor({ q, set, uid, t }: { q: Question; set: (next: Question) => void
       <MarksField value={q.marks} onChange={(marks) => set({ ...q, marks })} t={t} />
     </>;
     case "complete": return <>
-      <Field label={t("Sentence with one ____ gap", "جملة فيها فراغ واحد ____")}>
-        <textarea rows={2} value={q.prompt} lang="en" dir="ltr" placeholder="She ____ to school every day." onChange={(event) => set({ ...q, prompt: event.target.value })} /></Field>
+      <Field label={t("Sentence with one gap (type dots ...... or ____ for the gap)", "جملة فيها فراغ واحد (اكتب نقط ...... أو ____ مكان الفراغ)")}>
+        <textarea rows={2} value={q.prompt} lang="en" dir="ltr" placeholder="She ...... to school every day." onChange={(event) => set({ ...q, prompt: event.target.value })} /></Field>
+      <div className="lx-preview" aria-label={t("Preview: what the student sees", "معاينة: اللي هيشوفه الطالب")}>
+        <span className="lx-list-title">{t("Preview: what the student sees", "معاينة: اللي هيشوفه الطالب")}</span>
+        {gapCount(q.prompt) === 1 ? <GapSentence prompt={q.prompt} value="" readOnly label={t("Preview of the gap", "معاينة الفراغ")} />
+          : <em className="lx-none">{t("Add exactly one gap to see the preview.", "أضف فراغاً واحداً بالظبط لتظهر المعاينة.")}</em>}
+      </div>
       <StringList label={t("Accepted answers", "الإجابات المقبولة")} values={q.accepted ?? [""]} onChange={(accepted) => set({ ...q, accepted })} add={t("Add another accepted answer", "أضف إجابة مقبولة")} t={t} />
       <p className="lx-hint">{t("Matching ignores capital letters and extra spaces.", "المقارنة لا تفرّق بين الحروف الكبيرة والصغيرة ولا المسافات الزائدة.")}</p>
       <MarksField value={q.marks} onChange={(marks) => set({ ...q, marks })} t={t} />
@@ -211,8 +241,33 @@ function Editor({ q, set, uid, t }: { q: Question; set: (next: Question) => void
     case "punctuation": return <>
       <Field label={t("Unpunctuated sentence", "الجملة بدون ترقيم")}><textarea rows={2} value={q.prompt} lang="en" dir="ltr" onChange={(event) => set({ ...q, prompt: event.target.value })} /></Field>
       <Field label={t("Correct version", "النسخة الصحيحة")}><textarea rows={2} value={q.correct ?? ""} lang="en" dir="ltr" onChange={(event) => set({ ...q, correct: event.target.value })} /></Field>
+      <StringList optional label={t("Other accepted versions (optional)", "نسخ مقبولة أخرى (اختياري)")} values={q.accepted ?? []} onChange={(accepted) => set({ ...q, accepted })} add={t("Add another accepted version", "أضف نسخة مقبولة")} t={t} />
       <p className="lx-hint">{t("Punctuation and capital letters must match exactly. Extra spaces are ignored.", "علامات الترقيم والحروف الكبيرة لازم تتطابق تماماً. المسافات الزائدة تُهمل.")}</p>
       <MarksField value={q.marks} onChange={(marks) => set({ ...q, marks })} t={t} />
+    </>;
+    case "rewrite": return <>
+      <Field label={t("Sentence to rewrite", "الجملة المطلوب إعادة كتابتها")}><textarea rows={2} value={q.prompt} lang="en" dir="ltr" onChange={(event) => set({ ...q, prompt: event.target.value })} /></Field>
+      <Field label={t("Word the student must use (shown in brackets)", "الكلمة المطلوب استخدامها (تظهر بين قوسين)")}>
+        <input value={q.word} lang="en" dir="ltr" maxLength={40} onChange={(event) => set({ ...q, word: event.target.value })} /></Field>
+      {q.word.trim() && q.prompt.trim() && <div className="lx-preview"><span className="lx-list-title">{t("Preview: what the student sees", "معاينة: اللي هيشوفه الطالب")}</span>
+        <span lang="en" dir="ltr">{q.prompt} <strong className="lx-word">({q.word.trim()})</strong></span></div>}
+      <StringList label={t("Accepted rewrites", "إعادات الكتابة المقبولة")} values={q.accepted ?? [""]} onChange={(accepted) => set({ ...q, accepted })} add={t("Add another accepted rewrite", "أضف إعادة كتابة مقبولة")} t={t} />
+      <p className="lx-hint">{t("Marked automatically: capital letters, extra spaces and a final . ! ? are ignored, and the answer must contain the given word.", "التصحيح آلي: لا فرق بين الحروف الكبيرة والصغيرة ولا المسافات الزائدة ولا . ! ? في آخر الجملة، والإجابة لازم تحتوي الكلمة المعطاة.")}</p>
+      <MarksField value={q.marks} onChange={(marks) => set({ ...q, marks })} t={t} />
+    </>;
+    case "novel": return <>
+      <Field label={t("Novel (optional)", "القصة (اختياري)")}><input value={q.novel ?? ""} lang="en" dir="ltr" maxLength={200} onChange={(event) => set({ ...q, novel: event.target.value })} /></Field>
+      <Field label={t("Question", "السؤال")}><textarea rows={3} value={q.prompt} lang="en" dir="ltr" onChange={(event) => set({ ...q, prompt: event.target.value })} /></Field>
+      <Field label={t("Model answer / key points (only you see this, next to the student's answer)", "إجابة نموذجية / نقاط أساسية (تظهر لك فقط بجوار إجابة الطالب)")}>
+        <textarea rows={4} maxLength={3000} value={q.model ?? ""} lang="en" dir="ltr" onChange={(event) => set({ ...q, model: event.target.value })} /></Field>
+      <div className="lx-inline">
+        <Field label={t("Minimum words (optional)", "أقل عدد كلمات (اختياري)")}>
+          <input type="number" min={1} max={1000} value={q.minWords ?? ""} className="lx-marks" onChange={(event) => set({ ...q, minWords: event.target.value ? Number(event.target.value) : undefined })} /></Field>
+        <Field label={t("Maximum words (optional)", "أقصى عدد كلمات (اختياري)")}>
+          <input type="number" min={1} max={1000} value={q.maxWords ?? ""} className="lx-marks" onChange={(event) => set({ ...q, maxWords: event.target.value ? Number(event.target.value) : undefined })} /></Field>
+        <MarksField value={q.marks} onChange={(marks) => set({ ...q, marks })} t={t} />
+      </div>
+      <p className="lx-hint">{t("Marked by you. Students never see the model answer.", "تصحيحه عليك. الطلاب لا يرون الإجابة النموذجية.")}</p>
     </>;
     case "translation": return <>
       <Field label={t("Direction", "الاتجاه")}>
@@ -288,13 +343,14 @@ function Editor({ q, set, uid, t }: { q: Question; set: (next: Question) => void
 
 export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
   locale: Locale; initial?: Assignment; busy: boolean;
-  onSave: (payload: AssessmentPayload) => Promise<void>; onCancel?: () => void;
+  /** The key is stable for this form, so a double click or a retry cannot create the assessment twice. */
+  onSave: (payload: AssessmentPayload, idempotencyKey: string) => Promise<void>; onCancel?: () => void;
 }) {
   const t: Translate = (en, ar) => localized(locale, en, ar);
   const [confirm, dialog] = useConfirm();
   const [seed] = useState(() => initial?.questions.length ? initial.questions.map((q, index) => ({ uid: index + 1, q })) : [] as Draft[]);
   const [drafts, setDrafts] = useState<Draft[]>(seed);
-  const [next, setNext] = useState(seed.length + 1);
+  const nextUid = useRef(seed.length + 1);
   const [year, setYear] = useState(initial?.year ?? 1);
   const [kind, setKind] = useState<Assignment["kind"]>(initial?.kind ?? "quiz");
   const [title, setTitle] = useState<Copy>(initial?.title ?? { en: "", ar: "" });
@@ -304,6 +360,9 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
   const [publish, setPublish] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [failure, setFailure] = useState("");
+  const [saving, setSaving] = useState(false);
+  const saveKey = useRef(globalThis.crypto?.randomUUID?.() ?? `k${Date.now()}${Math.random().toString(36).slice(2)}`);
+  const inFlight = useRef(false);
 
   const total = totalMarks(drafts.map((entry) => entry.q));
   const setQuestion = (uid: number, q: Question) => setDrafts((before) => before.map((entry) => entry.uid === uid ? { uid, q } : entry));
@@ -325,6 +384,7 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (inFlight.current) return;
     const found: string[] = [];
     if (!title.en.trim() || !title.ar.trim()) found.push(t("Add a title in English and Arabic.", "أضف عنواناً بالعربية والإنجليزية."));
     if (!instructions.en.trim() || !instructions.ar.trim()) found.push(t("Add instructions in English and Arabic.", "أضف التعليمات بالعربية والإنجليزية."));
@@ -333,18 +393,31 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
     setProblems(found);
     setFailure("");
     if (found.length) return;
+    if (publish && !initial?.publishedAt) {
+      const ok = await confirm({
+        title: t(`Publish ${title.en.trim()} to all Year ${year} students now?`, `نشر ${title.ar.trim()} لكل طلاب السنة ${year} الآن؟`),
+        body: t("Students will see it immediately. You can undo this until the first student starts it.", "الطلاب هيشوفوه فوراً. تقدر تتراجع لحد ما أول طالب يبدأه."),
+        confirmLabel: t("Publish now", "انشر الآن"), cancelLabel: t("Not yet", "مش دلوقتي"),
+      });
+      if (!ok) return;
+    }
+    inFlight.current = true;
+    setSaving(true);
     try {
       await onSave({
         year, kind, title: { en: title.en.trim(), ar: title.ar.trim() }, instructions: { en: instructions.en.trim(), ar: instructions.ar.trim() },
         dueAt: dueAt ? new Date(dueAt).toISOString() : null, durationMinutes: duration ? Number(duration) : null,
         questions: drafts.map((entry) => clean(entry.q)), publish,
-      });
+      }, saveKey.current);
     } catch (error) {
       const code = error instanceof ApiError ? error.code : "";
       setFailure(code === "assignment_has_submissions"
         ? t("Students have already submitted this assessment, so it can no longer be edited.", "الطلاب سلّموا هذا التقييم بالفعل، فلا يمكن تعديله.")
         : code === "learning_due_in_past" ? t("The deadline must be in the future.", "لازم يكون الموعد النهائي في المستقبل.")
           : t("The assessment could not be saved. Check every field and try again.", "تعذّر حفظ التقييم. راجع كل الحقول وحاول مرة أخرى."));
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
     }
   }
 
@@ -399,7 +472,7 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
       <span className="lx-list-title">{t("Add a question", "أضف سؤالاً")}</span>
       <div className="lx-picker-grid">
         {pickerKinds.map(({ kind: pick, icon: Icon, en, ar }) => <button type="button" className="lx-pick" key={pick} disabled={drafts.length >= 60}
-          onClick={() => { setDrafts((before) => [...before, { uid: next, q: blankQuestion(pick) }]); setNext(next + 1); }}>
+          onClick={() => { const uid = nextUid.current++; setDrafts((before) => [...before, { uid, q: blankQuestion(pick) }]); }}>
           <Icon size={22} aria-hidden /><strong>{t(en, ar)}</strong><small>{t(ar, en)}</small>
         </button>)}
       </div>
@@ -410,7 +483,7 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
     {failure && <p role="alert" className="error">{failure}</p>}
     <div className="cms-actions">
       {!initial?.publishedAt && <label className="check-label"><input type="checkbox" checked={publish} onChange={(event) => setPublish(event.target.checked)} />{t("Publish now", "انشر الآن")}</label>}
-      <button className="button button-primary" disabled={busy}>{initial ? t("Save changes", "احفظ التعديلات") : t("Save assessment", "احفظ التقييم")}</button>
+      <button className="button button-primary" disabled={busy || saving} aria-busy={saving}>{saving ? t("Saving…", "جارٍ الحفظ…") : initial ? t("Save changes", "احفظ التعديلات") : t("Save assessment", "احفظ التقييم")}</button>
       {onCancel && <button type="button" className="button button-outline" onClick={onCancel}>{t("Cancel", "إلغاء")}</button>}
     </div>
   </form>;

@@ -6,53 +6,15 @@ import { localized, type Locale } from "../../lib/content";
 import "./player.css";
 import "./lesson-materials.css";
 
-export type ViewerWatermark = { id: string; email?: string; label?: string };
-
-function maskEmail(email?: string) {
-  const [local, domain] = (email ?? "").split("@");
-  if (!local || !domain) return "";
-  return `${Array.from(local).slice(0, 2).join("")}***@${Array.from(domain)[0]}***`;
-}
-
-/** Same drifting student-ID tag and faint tiled repeat as the video player (its classes live in player.css). */
-function Watermark({ info }: { info: ViewerWatermark }) {
-  const [now, setNow] = useState(() => new Date());
-  const [pos, setPos] = useState({ x: 6, y: 12 });
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 60_000);
-    return () => window.clearInterval(id);
-  }, []);
-  useEffect(() => {
-    let timer = 0;
-    const hop = () => {
-      setPos({ x: 1 + Math.random() * 52, y: 3 + Math.random() * 84 });
-      timer = window.setTimeout(hop, 8000 + Math.random() * 4000);
-    };
-    timer = window.setTimeout(hop, 3000);
-    return () => window.clearTimeout(timer);
-  }, []);
-  const label = info.label ?? info.id;
-  const parts = [label, info.label ? "" : maskEmail(info.email)].filter(Boolean);
-  const tileText = label.replace(/[&<>"']/g, "");
-  const tile = `url("data:image/svg+xml,${encodeURIComponent(
-    `<svg xmlns='http://www.w3.org/2000/svg' width='240' height='150'><text x='120' y='80' text-anchor='middle' transform='rotate(-24 120 75)' font-family='monospace' font-size='15' fill='white'>${tileText}</text></svg>`,
-  )}")`;
-  return (
-    <div className="sv-wm" aria-hidden>
-      <div className="sv-wm-tile" style={{ backgroundImage: tile }} />
-      <bdi dir="ltr" className="sv-wm-tag" style={{ left: `${pos.x}%`, top: `${pos.y}%` }}>
-        {parts.join(" · ")}<br />{now.toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" })}
-      </bdi>
-    </div>
-  );
-}
+/** Kept for callers: the stamp itself (ID + time) is drawn by the server into the file, so the viewer adds no second overlay. */
+export type ViewerWatermark = { id: string; label?: string };
 
 /**
  * In-page viewer for one material file. Images load straight from the authorised endpoint (same-origin cookie).
  * PDFs are fetched with the cookie and shown from a blob: URL, because the site forbids framing its own URLs.
  * The server has already stamped the bytes; the overlay is the second, visible layer.
  */
-export function MaterialViewer({ locale, kind, title, viewSrc, downloadSrc, watermark, onClose }: {
+export function MaterialViewer({ locale, kind, title, viewSrc, downloadSrc, onClose }: {
   locale: Locale;
   kind: "pdf" | "image";
   title: string;
@@ -108,12 +70,11 @@ export function MaterialViewer({ locale, kind, title, viewSrc, downloadSrc, wate
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={viewSrc} alt={title} draggable={false}
             onLoad={() => setState("ready")} onError={() => setState("failed")} />
-          <Watermark info={watermark} />
         </div>
       ) : (
         blobUrl && <iframe className="mat-pdf" src={blobUrl} title={title} />
       )}
-      <p className="mat-note">{t("Your name and ID are printed on every copy. Please keep the materials to yourself.", "اسمك ورقمك مطبوعين على كل نسخة. من فضلك خلّي الملفات لنفسك.")}</p>
+      <p className="mat-note">{t("Your ID and the time are printed on every copy. Please keep the materials to yourself.", "رقمك والوقت مطبوعين على كل نسخة. من فضلك خلّي الملفات لنفسك.")}</p>
     </div>
   );
 }

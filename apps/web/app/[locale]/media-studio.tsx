@@ -2,12 +2,12 @@
 
 import { Archive, BookOpen, CheckCircle2, CloudUpload, Eye, Film, Library, Loader2, Pause, Play, Plus, RefreshCw, RotateCw, Settings2, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { get, post } from "../../lib/api";
+import { ApiError, get, post } from "../../lib/api";
 import { localized, type Locale } from "../../lib/content";
 import { useConfirm } from "./confirm-dialog";
 import { LessonPreview } from "./media-preview";
 import {
-  checkVideoFile, discardUnfinishedUpload, duration, fileSize, lessonStage, mediaError, reviewAsset, savedUploadPercent, startUpload,
+  cancelVideoUpload, checkVideoFile, duration, fileSize, lessonStage, mediaError, reviewAsset, savedUploadPercent, startUpload,
   teacherLessonsUrl, uploadErrorMessage, uploadStatusLine, yearLabel,
   type AssetState, type FileCheck, type LessonDetails, type LessonStage, type TeacherLesson, type UploadController, type UploadSnapshot,
 } from "./media-model";
@@ -75,8 +75,11 @@ function LessonFields({ locale, lesson, position = 1 }: { locale: Locale; lesson
 }
 
 /** File picker, instant local validation, upload progress and processing status for one lesson. */
-function UploadPanel({ locale, lesson, locked, autoPublish, onAutoPublish, onLesson, onRefresh, onRetry, onTransfer }: {
+function UploadPanel({ locale, lesson, locked, autoPublish, onAutoPublish, onLesson, onRefresh, onRetry, onTransfer, onCanceled, confirm }: {
   locale: Locale;
+  confirm: ReturnType<typeof useConfirm>[0];
+  /** Called once the pending video was removed; receives the lesson as the server now holds it, when known. */
+  onCanceled: (lesson: TeacherLesson | null) => void;
   lesson: TeacherLesson;
   locked: boolean;
   /** Only offered for already-published lessons, where a new upload waits as a replacement. */
@@ -97,6 +100,7 @@ function UploadPanel({ locale, lesson, locked, autoPublish, onAutoPublish, onLes
   const [check, setCheck] = useState<FileCheck | null>(null);
   const [transfer, setTransfer] = useState<UploadSnapshot | null>(null);
   const [failure, setFailure] = useState("");
+  const [canceling, setCanceling] = useState(false);
   const asset = lesson.pendingAsset;
   const uploading = transfer !== null;
   // After a reload an "uploading" asset has no transfer in this page: the teacher can pick the file again to continue it.
@@ -143,8 +147,11 @@ function UploadPanel({ locale, lesson, locked, autoPublish, onAutoPublish, onLes
       setCheck(null);
       if (input.current) input.current.value = "";
     } catch (cause) {
-      setFailure(uploadErrorMessage(locale, cause));
-      onRefresh();
+      // A deliberate cancel is reported by cancelUpload(), not as a failure.
+      if (!(cause instanceof DOMException && cause.name === "AbortError")) {
+        setFailure(uploadErrorMessage(locale, cause));
+        onRefresh();
+      }
     } finally {
       controller.current = null;
       setTransfer(null);
@@ -155,15 +162,47 @@ function UploadPanel({ locale, lesson, locked, autoPublish, onAutoPublish, onLes
   const label = lesson.currentAssetId ? t("Replacement video", "الفيديو البديل") : t("Video file", "ملف الفيديو");
   const pct = transfer?.percent ?? 0;
 
-  async function discard() {
+  /** Decision 7: one obvious way to stop a video at any stage (sending, paused, waiting, processing, or left unfinished). */
+  async function cancelUpload() {
+    if (!await confirm({
+      title: t("Cancel this upload?", "تلغي رفع الفيديو ده؟"),
+      body: lesson.currentAssetId
+        ? t("The new video will be stopped and removed from the server. Students keep seeing the current published video.",
+            "الفيديو الجديد هيتوقف وهيتمسح من السيرفر. الطلاب هيفضلوا يشوفوا الفيديو المنشور حاليًا.")
+        : t("The video will be stopped and removed from the server. The lesson stays, without a video.",
+            "الفيديو هيتوقف وهيتمسح من السيرفر. الدرس هيفضل موجود من غير فيديو."),
+      details: [{ label: t("Lesson", "الدرس"), value: <bdi>{lesson.title[locale]}</bdi> }],
+      confirmLabel: t("Yes, cancel and remove", "أيوه، ألغِ وامسح"),
+      cancelLabel: t("Keep going", "كمّل"),
+      tone: "danger",
+    })) return;
+    setCanceling(true);
     setFailure("");
+    controller.current?.cancel(); // stop sending bytes at once
+    let saved: TeacherLesson | null = null;
     try {
-      await discardUnfinishedUpload(lesson.id);
+      saved = (await cancelVideoUpload(lesson.id)).lesson;
     } catch (cause) {
-      setFailure(uploadErrorMessage(locale, cause));
+      // 409: the upload had already been removed (the browser's own abort got there first). Anything else is a real failure.
+      if (!(cause instanceof ApiError && cause.code === "lesson_no_pending_upload")) {
+        setFailure(mediaError(locale, cause, t("Could not cancel the upload. Try again.", "تعذّر إلغاء الرفع. حاول تاني.")));
+        setCanceling(false);
+        onRefresh();
+        return;
+      }
     }
-    onRefresh();
+    setFile(null);
+    setCheck(null);
+    checking.current += 1;
+    if (input.current) input.current.value = "";
+    setCanceling(false);
+    onCanceled(saved);
   }
+  const cancelButton = (
+    <button type="button" className="button button-small media-cancel" disabled={canceling} onClick={() => void cancelUpload()}>
+      {canceling ? <Loader2 size={15} className="media-spin" aria-hidden /> : <X size={15} aria-hidden />}{t("Cancel upload", "ألغِ الرفع")}
+    </button>
+  );
 
   return (
     <div className="media-panel">
@@ -193,7 +232,7 @@ function UploadPanel({ locale, lesson, locked, autoPublish, onAutoPublish, onLes
             {transfer.phase !== "finishing" && (transfer.phase === "paused"
               ? <button type="button" className="button button-small button-outline" onClick={() => controller.current?.resume()}><Play size={15} aria-hidden />{t("Resume", "كمّل")}</button>
               : <button type="button" className="button button-small button-outline" onClick={() => controller.current?.pause()}><Pause size={15} aria-hidden />{t("Pause", "إيقاف مؤقت")}</button>)}
-            <button type="button" className="button button-small button-outline" onClick={() => controller.current?.cancel()}><X size={15} aria-hidden />{t("Cancel upload", "ألغِ الرفع")}</button>
+            {cancelButton}
           </div>
         ) : failure ? (
           <p className="media-check media-check-error">{failure}</p>
@@ -207,15 +246,18 @@ function UploadPanel({ locale, lesson, locked, autoPublish, onAutoPublish, onLes
               <>
                 <strong>{t("An earlier upload of this lesson is unfinished.", "فيه رفع سابق للدرس ده لسه ما خلصش.")}</strong>
                 <span>{t("Choose the same file to continue where it stopped.", "اختار نفس الملف عشان يكمّل من نفس المكان.")}</span>
-                <button type="button" className="button button-small button-outline" disabled={locked} onClick={() => void discard()}><X size={15} aria-hidden />{t("Discard it", "تجاهله")}</button>
+                {cancelButton}
               </>
             ) : asset.status === "queued" ? (
-              <strong><Loader2 size={15} className="media-spin" aria-hidden /> {t("Uploaded ✓ — waiting to process…", "تم الرفع ✓ — في انتظار المعالجة…")}</strong>
+              <><strong><Loader2 size={15} className="media-spin" aria-hidden /> {t("Uploaded ✓ — waiting to process…", "تم الرفع ✓ — في انتظار المعالجة…")}</strong>{cancelButton}</>
             ) : asset.status === "processing" ? (
-              <label>
-                <strong><Loader2 size={15} className="media-spin" aria-hidden /> {asset.progress === null ? t("Processing…", "جاري المعالجة…") : <>{t("Processing", "جاري المعالجة")} <bdi>{asset.progress}%</bdi></>}</strong>
-                {asset.progress !== null && <progress max={100} value={asset.progress} aria-label={t("Processing progress", "تقدّم المعالجة")} />}
-              </label>
+              <>
+                <label>
+                  <strong><Loader2 size={15} className="media-spin" aria-hidden /> {asset.progress === null ? t("Processing…", "جاري المعالجة…") : <>{t("Processing", "جاري المعالجة")} <bdi>{asset.progress}%</bdi></>}</strong>
+                  {asset.progress !== null && <progress max={100} value={asset.progress} aria-label={t("Processing progress", "تقدّم المعالجة")} />}
+                </label>
+                {cancelButton}
+              </>
             ) : asset.status === "ready" ? (
               <strong><CheckCircle2 size={15} aria-hidden /> {assetState(locale, "ready")}{asset.durationMs !== null && <> · <bdi>{duration(asset.durationMs / 1000)}</bdi></>}</strong>
             ) : (
@@ -260,6 +302,8 @@ export function MediaStudio({ locale, visible }: { locale: Locale; visible: bool
   // Per lesson: whether a replacement should go live by itself (default on), and which uploads are waiting to do so.
   const [autoChoice, setAutoChoice] = useState<Record<string, boolean>>({});
   const [autoPending, setAutoPending] = useState<string[]>([]);
+  // Lessons left with no video after a cancel: offer to delete them too.
+  const [offerDelete, setOfferDelete] = useState<string[]>([]);
   const requestVersion = useRef(0);
   const activeJob = lessons.some(({ pendingAsset }) => pendingAsset && ["uploading", "queued", "processing"].includes(pendingAsset.status));
 
@@ -279,13 +323,14 @@ export function MediaStudio({ locale, visible }: { locale: Locale; visible: bool
     });
   }
 
-  async function refresh(signal?: AbortSignal, quiet = false) {
+  async function refresh(signal?: AbortSignal, quiet = false): Promise<TeacherLesson[] | null> {
     const version = ++requestVersion.current;
     try {
       const response = await get<{ lessons: TeacherLesson[] }>(teacherLessonsUrl, { signal });
-      if (requestVersion.current !== version || signal?.aborted) return;
+      if (requestVersion.current !== version || signal?.aborted) return null;
       setLessons(response.lessons);
       if (!quiet) setError("");
+      return response.lessons;
     } catch (cause) {
       if (requestVersion.current === version && !signal?.aborted && !quiet) {
         setError(mediaError(locale, cause, t("Could not load the video studio.", "تعذّر تحميل استوديو الفيديو.")));
@@ -293,6 +338,15 @@ export function MediaStudio({ locale, visible }: { locale: Locale; visible: bool
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
+    return null;
+  }
+
+  async function afterCancel(lessonId: string, known: TeacherLesson | null) {
+    if (known) replaceLesson(known);
+    const current = known ?? (await refresh(undefined, true))?.find((item) => item.id === lessonId) ?? null;
+    setAutoPending((ids) => ids.filter((id) => id !== lessonId));
+    note(lessonId, "ok", t("Upload canceled and removed.", "اتلغى الرفع واتمسح الفيديو."));
+    if (current && !current.currentAssetId && !current.pendingAsset) setOfferDelete((ids) => ids.includes(lessonId) ? ids : [...ids, lessonId]);
   }
 
   useEffect(() => {
@@ -495,6 +549,8 @@ export function MediaStudio({ locale, visible }: { locale: Locale; visible: bool
                         : t("Video received. The status below updates as processing runs.", "تم استلام الفيديو. الحالة بتتحدّث أثناء المعالجة."));
                     }}
                     onRefresh={() => void refresh(undefined, true)}
+                    confirm={confirm}
+                    onCanceled={(saved) => void afterCancel(lesson.id, saved)}
                     onRetry={() => void act(lesson.id, "retry")}
                     onTransfer={(active) => setTransfers((count) => Math.max(0, count + (active ? 1 : -1)))}
                   />
@@ -509,6 +565,16 @@ export function MediaStudio({ locale, visible }: { locale: Locale; visible: bool
                   )}
                   {previewId === lesson.id && <LessonPreview locale={locale} lesson={lesson} onClose={() => setPreviewId("")} />}
                   {lessonNote(lesson.id)}
+                  {offerDelete.includes(lesson.id) && !lesson.currentAssetId && !asset && (
+                    <div className="media-offer" role="group" aria-label={t("Lesson without a video", "درس من غير فيديو")}>
+                      <strong>{t("Delete this lesson too?", "تمسح الدرس ده كمان؟")}</strong>
+                      <span>{t("It has no video now. Keep it as a draft to upload a video later, or delete it.", "مفيش فيديو في الدرس دلوقتي. سيبه مسودة وارفع فيديو بعدين، أو امسحه.")}</span>
+                      <div className="media-actions">
+                        <button type="button" className="button button-small media-cancel" disabled={disabled} onClick={() => void remove(lesson)}><Trash2 size={16} aria-hidden />{t("Delete this lesson", "امسح الدرس")}</button>
+                        <button type="button" className="button button-small button-outline" onClick={() => setOfferDelete((ids) => ids.filter((id) => id !== lesson.id))}>{t("Keep it as a draft", "سيبه مسودة")}</button>
+                      </div>
+                    </div>
+                  )}
                   <div className="media-actions">
                     {lesson.status !== "archived" && editingId !== lesson.id && <button type="button" className="button button-small button-outline" disabled={disabled} onClick={() => setEditingId(lesson.id)}><BookOpen size={16} aria-hidden />{t("Edit details", "عدّل التفاصيل")}</button>}
                     {reviewAsset(lesson).playable && previewId !== lesson.id && <button type="button" className="button button-small button-outline" disabled={disabled} onClick={() => setPreviewId(lesson.id)}><Eye size={16} aria-hidden />{t("Preview", "معاينة")}</button>}

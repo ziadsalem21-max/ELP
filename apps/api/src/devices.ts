@@ -320,6 +320,15 @@ export function studentDeviceRoutes(authorize: (c: Context) => Promise<Actor>) {
   return routes;
 }
 
+/** The teacher's view of a student's devices (also used by the detailed student summary). */
+export async function adminDeviceView(userId: string) {
+  const devices = await activeDevices(userId);
+  return {
+    limit: deviceLimit,
+    devices: devices.map((d) => ({ id: d.id, label: d.label, firstSeen: d.first_seen, lastSeen: d.last_seen })),
+  };
+}
+
 /** Teacher routes under /api/v1/admin/devices. */
 export function adminDeviceRoutes(authorize: (c: Context) => Promise<Actor>) {
   const routes = new Hono<{ Variables: { userId: string } }>();
@@ -339,11 +348,7 @@ export function adminDeviceRoutes(authorize: (c: Context) => Promise<Actor>) {
     return student.user_id;
   }
   routes.get("/:publicId", async (c) => {
-    const devices = await activeDevices(await studentId(c));
-    return c.json({
-      limit: deviceLimit,
-      devices: devices.map((d) => ({ id: d.id, label: d.label, firstSeen: d.first_seen, lastSeen: d.last_seen })),
-    });
+    return c.json(await adminDeviceView(await studentId(c)));
   });
   routes.post("/:publicId/reset", async (c) => {
     const adminId: string = c.get("userId");

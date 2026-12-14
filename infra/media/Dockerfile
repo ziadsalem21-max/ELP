@@ -1,7 +1,7 @@
 FROM docker.io/library/python:3.13-slim@sha256:bf44cdfcb76cd3b41e879bc058fc37ec5872002ccfde7fcb765e218cde0cd79c AS ffmpeg
 RUN apt-get update \
     && apt-get -y upgrade \
-    && apt-get install -y --no-install-recommends ffmpeg=7:7.1.5-0+deb13u1 \
+    && apt-get install -y --no-install-recommends ffmpeg=7:7.1.6-0+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 
 FROM ffmpeg AS video

@@ -6,7 +6,7 @@ import { ApiError } from "../../lib/api";
 import { localized, type Locale } from "../../lib/content";
 import { useConfirm } from "./confirm-dialog";
 import {
-  blankAnswer, isAnswered, questionMarks, sectionLabel, wordCount, writingLabel,
+  blankAnswer, isAnswered, questionMarks, sectionLabel, splitGap, wordCount, writingLabel,
   type Answer, type Assignment, type Question, type Submission,
 } from "./learning-model";
 import "./learning.css";
@@ -101,6 +101,8 @@ function groupFor(item: Question, t: Translate): Group {
     case "complete": return { key: "complete", label: t("Complete", "أكمل"), hint: t("Complete each sentence with a suitable word.", "أكمل كل جملة بكلمة مناسبة.") };
     case "find_mistake": return { key: "find_mistake", label: t("Find the mistake", "استخرج الخطأ"), hint: t("Write the wrong word, then its correction.", "اكتب الكلمة الخطأ ثم تصحيحها.") };
     case "punctuation": return { key: "punctuation", label: t("Punctuation", "علامات الترقيم"), hint: t("Rewrite the sentence with correct punctuation and capital letters.", "أعد كتابة الجملة بعلامات الترقيم والحروف الكبيرة الصحيحة.") };
+    case "rewrite": return { key: "rewrite", label: t("Rewrite", "أعد الكتابة"), hint: t("Rewrite each sentence using the word in brackets. Keep the same meaning.", "أعد كتابة كل جملة باستخدام الكلمة بين القوسين مع الحفاظ على المعنى.") };
+    case "novel": return { key: "novel", label: t("The novel", "سؤال القصة"), hint: t("Answer in your own words.", "أجب بأسلوبك.") };
     case "translation": return { key: "translation", label: t("Translation", "ترجمة"), hint: t("Translate the text.", "ترجم النص.") };
     case "writing": return { key: `writing-${item.writingKind}`, label: writingLabel(item.writingKind, t), hint: t("Write your answer in the box.", "اكتب إجابتك في الصندوق.") };
   }
@@ -118,6 +120,20 @@ function Choices({ name, options, value, onPick, locale }: {
     <span className="lx-letter" aria-hidden>{"abcdefgh"[index]}</span>
     <span lang={typeof option === "string" ? "en" : locale} dir={typeof option === "string" ? "ltr" : undefined}>{typeof option === "string" ? option : option[locale]}</span>
   </label>)}</div>;
+}
+
+/**
+ * A "complete" sentence with its gap drawn as one dotted blank (like an exam paper) holding the answer field.
+ * Also used by the teacher's builder preview so both sides look identical.
+ */
+export function GapSentence({ prompt, value, onChange, label, readOnly = false }: {
+  prompt: string; value: string; onChange?: (value: string) => void; label: string; readOnly?: boolean;
+}) {
+  const parts = splitGap(prompt) ?? [prompt, ""];
+  return <span lang="en" dir="ltr" className="lx-sentence">{parts[0]}
+    <input className="lx-gap" value={value} aria-label={label} readOnly={readOnly} tabIndex={readOnly ? -1 : undefined}
+      autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} onChange={(event) => onChange?.(event.target.value)} />
+    {parts[1]}</span>;
 }
 
 function Prompt({ no, children, marks, t }: { no: number | string; children: ReactNode; marks: number; t: Translate }) {
@@ -143,12 +159,9 @@ function QuestionView({ item, no, index, answer, onAnswer, onBlocked, locale, t 
       <Choices name={name} options={item.options} value={answer} onPick={onAnswer} locale={locale} />
     </fieldset>;
     case "complete": {
-      const parts = item.prompt.split("____");
       return <div className="lx-q"><Prompt no={no} marks={marks} t={t}>
-        <span lang="en" dir="ltr" className="lx-sentence">{parts[0]}
-          <input className="lx-gap" value={typeof answer === "string" ? answer : ""} aria-label={`${t("Missing word for question", "الكلمة الناقصة للسؤال")} ${no}`}
-            autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} onChange={(event) => onAnswer(event.target.value)} />
-          {parts.slice(1).join("____")}</span></Prompt></div>;
+        <GapSentence prompt={item.prompt} value={typeof answer === "string" ? answer : ""} onChange={onAnswer}
+          label={`${t("Missing word for question", "الكلمة الناقصة للسؤال")} ${no}`} /></Prompt></div>;
     }
     case "find_mistake": {
       const pair = (answer && typeof answer === "object" && !Array.isArray(answer) ? answer : { wrong: "", correction: "" });
@@ -164,6 +177,26 @@ function QuestionView({ item, no, index, answer, onAnswer, onBlocked, locale, t 
       <GuardedField value={typeof answer === "string" ? answer : ""} onChange={onAnswer} onBlocked={onBlocked} t={t} rows={2} dir="ltr" lang="en"
         label={`${t("Rewrite the sentence for question", "أعد كتابة الجملة للسؤال")} ${no}`} />
     </div>;
+    case "rewrite": return <div className="lx-q"><Prompt no={no} marks={marks} t={t}>
+      <span lang="en" dir="ltr">{item.prompt} <strong className="lx-word">({item.word})</strong></span></Prompt>
+      <GuardedField value={typeof answer === "string" ? answer : ""} onChange={onAnswer} onBlocked={onBlocked} t={t} rows={2} dir="ltr" lang="en"
+        label={`${t("Rewrite the sentence for question", "أعد كتابة الجملة للسؤال")} ${no}`} />
+    </div>;
+    case "novel": {
+      const text = typeof answer === "string" ? answer : "";
+      const words = wordCount(text);
+      const over = item.maxWords !== undefined && words > item.maxWords;
+      const under = item.minWords !== undefined && words < item.minWords;
+      return <div className="lx-q"><Prompt no={no} marks={marks} t={t}>
+        <span lang="en" dir="ltr">{item.novel && <em className="lx-novel">{item.novel}. </em>}{item.prompt}</span></Prompt>
+        <GuardedField value={text} onChange={onAnswer} onBlocked={onBlocked} t={t} rows={9} dir="ltr" lang="en"
+          label={`${t("The novel", "سؤال القصة")} — ${t("question", "السؤال")} ${no}`} />
+        <p className={`lx-count${over ? " lx-over" : ""}`}>
+          <strong>{words}</strong> {t("words", "كلمة")}
+          {item.minWords !== undefined && <> · {t("minimum", "الحد الأدنى")} {item.minWords}{under && words > 0 ? ` (${t("too short", "قصير")})` : ""}</>}
+          {item.maxWords !== undefined && <> · {t("maximum", "الحد الأقصى")} {item.maxWords}{over ? ` (${t("too long", "طويل")})` : ""}</>}
+        </p></div>;
+    }
     case "translation": {
       const toArabic = item.direction === "en-ar";
       return <div className="lx-q"><Prompt no={no} marks={marks} t={t}>
@@ -357,7 +390,10 @@ function ResultView({ locale, item, submission }: { locale: Locale; item: Assign
         : submission.autoScore !== null ? <p>{t("Automatic score", "الدرجة الآلية")}: {submission.autoScore}/100</p> : null}
     {submission.autoDetail && <ul className="lx-chips" aria-label={t("Result per question", "النتيجة لكل سؤال")}>
       {item.questions.map((question, index) => {
-        const detail = submission.autoDetail?.[index];
+        // Hand-marked parts (novel, writing, reading short answers) are null in the automatic detail; the teacher's marks fill them in.
+        const manual = submission.manualMarks ?? {};
+        const raw = submission.autoDetail?.[index];
+        const detail = Array.isArray(raw) ? raw.map((part, at) => part ?? manual[`${index}.${at}`] ?? null) : (raw ?? manual[String(index)] ?? null);
         const pending = detail === null || (Array.isArray(detail) && detail.some((part) => part === null));
         const earned = Array.isArray(detail) ? detail.reduce<number>((sum, part) => sum + (part ?? 0), 0) : (detail ?? 0);
         return <li key={index} className={pending ? "lx-pending" : earned >= questionMarks(question) ? "lx-right" : earned > 0 ? "lx-part-ok" : "lx-wrong"}>

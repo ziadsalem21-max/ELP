@@ -226,6 +226,14 @@ export function discardUnfinishedUpload(lessonId: string) {
   return get(`${teacherLessonsUrl}/${encodeURIComponent(lessonId)}/uploads`, { method: "DELETE", headers: { "Content-Type": "application/json" } });
 }
 
+/** Decision 7: cancel the lesson's pending video at any stage and remove everything stored for it. */
+export function cancelVideoUpload(lessonId: string) {
+  clearSaved(lessonId);
+  return post<{ lesson: TeacherLesson; hasVideo: boolean; storage: "removed" | "pending_cleanup" }>(
+    `${teacherLessonsUrl}/${encodeURIComponent(lessonId)}/cancel-upload`, {},
+  );
+}
+
 /** Percentage already stored for this exact file, or null when a fresh upload would start from zero. */
 export function savedUploadPercent(lessonId: string, file: File) {
   const saved = readSaved(lessonId, file);

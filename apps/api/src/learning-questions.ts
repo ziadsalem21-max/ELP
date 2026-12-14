@@ -20,6 +20,13 @@ const marks = z.number().min(0.5).max(100).multipleOf(0.5);
 const legacyMarks = marks.optional();
 const options = z.array(text(240)).min(2).max(6);
 
+/**
+ * A gap in a "complete" sentence: 2+ underscores, 4+ dots, or the ellipsis character (any run of dots that includes one).
+ * Old data typed with "____" keeps working.
+ */
+export const gapPattern = /_{2,}|[.\u2026]*\u2026[.\u2026]*|\.{4,}/g;
+export const gapCount = (value: string) => (value.match(gapPattern) ?? []).length;
+
 export const sections = ["vocabulary", "grammar", "dialogue", "reading"] as const;
 export const writingKinds = ["paragraph", "email", "essay", "story"] as const;
 
@@ -41,14 +48,19 @@ export const question = z.discriminatedUnion("kind", [
     correct: z.int().min(0).max(5), marks: marks.default(1),
   }).refine((item) => item.correct < item.options.length, { message: "Correct option is outside the choices" }),
   z.strictObject({
-    kind: z.literal("complete"), prompt: text(600).refine((value) => value.includes("____"), { message: "Sentence needs a ____ gap" }),
+    kind: z.literal("complete"), prompt: text(600).refine((value) => gapCount(value) === 1, { message: "Sentence needs exactly one gap (dots or ____)" }),
     accepted: z.array(text(120)).min(1).max(10), marks: marks.default(1),
+  }),
+  z.strictObject({
+    kind: z.literal("rewrite"), prompt: text(600), word: text(40), accepted: z.array(text(600)).min(1).max(10), marks: marks.default(1),
   }),
   z.strictObject({
     kind: z.literal("find_mistake"), prompt: text(600),
     accepted: z.array(z.strictObject({ wrong: text(120), correction: text(120) })).min(1).max(5), marks: marks.default(1),
   }),
-  z.strictObject({ kind: z.literal("punctuation"), prompt: text(600), correct: text(800), marks: marks.default(1) }),
+  z.strictObject({
+    kind: z.literal("punctuation"), prompt: text(600), correct: text(800), accepted: z.array(text(800)).max(10).optional(), marks: marks.default(1),
+  }),
   z.strictObject({
     kind: z.literal("translation"), direction: z.enum(["en-ar", "ar-en"]), source: text(1200),
     model: z.string().trim().max(1200).optional(), marks: marks.default(2),
@@ -56,6 +68,11 @@ export const question = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("writing"), writingKind: z.enum(writingKinds), prompt: text(1200),
     minWords: z.int().min(1).max(1000).optional(), maxWords: z.int().min(1).max(1000).optional(), marks: marks.default(5),
+  }).refine((item) => !item.minWords || !item.maxWords || item.minWords <= item.maxWords, { message: "Minimum words exceeds maximum" }),
+  z.strictObject({
+    kind: z.literal("novel"), prompt: text(1200), novel: z.string().trim().max(200).optional(),
+    minWords: z.int().min(1).max(1000).optional(), maxWords: z.int().min(1).max(1000).optional(),
+    model: z.string().trim().max(3000).optional(), marks: marks.default(3),
   }).refine((item) => !item.minWords || !item.maxWords || item.minWords <= item.maxWords, { message: "Minimum words exceeds maximum" }),
   z.strictObject({ kind: z.literal("reading"), passage: text(6000), items: z.array(readingItem).min(1).max(15) }),
 ]);
@@ -82,14 +99,59 @@ export function questionMarks(item: Question): number {
 export function manualSlots(questions: Question[]) {
   const slots = new Map<string, number>();
   questions.forEach((item, index) => {
-    if (item.kind === "text" || item.kind === "translation" || item.kind === "writing") slots.set(String(index), questionMarks(item));
+    if (item.kind === "text" || item.kind === "translation" || item.kind === "writing" || item.kind === "novel") slots.set(String(index), questionMarks(item));
     if (item.kind === "reading") item.items.forEach((entry, at) => { if (entry.kind === "short") slots.set(`${index}.${at}`, entry.marks); });
   });
   return slots;
 }
 
+/** Auto-marked parts a teacher may override: "i" for a question, "i.j" for an MCQ item inside a reading passage. */
+export function autoSlots(questions: Question[]) {
+  const slots = new Map<string, number>();
+  questions.forEach((item, index) => {
+    if (item.kind === "reading") item.items.forEach((entry, at) => { if (entry.kind === "mcq") slots.set(`${index}.${at}`, entry.marks); });
+    else if (!manualSlots([item]).size) slots.set(String(index), questionMarks(item));
+  });
+  return slots;
+}
+
+export type Overrides = Record<string, number>;
+
+/** Auto detail with the teacher's per-part overrides applied. `earned` sums every auto-marked part. */
+export function applyOverrides(detail: Detail[], overrides: Overrides | null | undefined) {
+  const merged = detail.map((entry) => (Array.isArray(entry) ? [...entry] : entry));
+  for (const [key, value] of Object.entries(overrides ?? {})) {
+    const [i, j] = key.split(".").map(Number);
+    const slot = merged[i];
+    if (j === undefined) { if (!Array.isArray(slot) && slot !== undefined) merged[i] = value; }
+    else if (Array.isArray(slot) && slot[j] !== undefined && slot[j] !== null) slot[j] = value;
+  }
+  let earned = 0;
+  for (const entry of merged) {
+    if (Array.isArray(entry)) for (const part of entry) earned += part ?? 0;
+    else earned += entry ?? 0;
+  }
+  return { detail: merged, earned };
+}
+
+/** English exam text comparison: NFKC, curly quotes unified, spaces collapsed, case-insensitive. */
+const unify = (value: string) => value.normalize("NFKC").replace(/[\u2018\u2019\u201B\u02BC]/g, "'").replace(/[\u201C\u201D\u201E]/g, '"')
+  .trim().replace(/\s+/g, " ").toLowerCase();
+export const foldRewrite = (value: string) => unify(value).replace(/[.!?]+$/, "").trim();
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export function containsWord(answer: string, word: string) {
+  const target = unify(word);
+  if (!target) return false;
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- every regex metacharacter of the teacher's word is escaped by escapeRegex above, and the pattern has no nested quantifier
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(target)}(?![\\p{L}\\p{N}])`, "u").test(unify(answer));
+}
+export function rewriteCorrect(item: { word: string; accepted: string[] }, given: string) {
+  const folded = foldRewrite(given);
+  return folded !== "" && containsWord(given, item.word) && item.accepted.some((entry) => foldRewrite(entry) === folded);
+}
+
 const fold = (value: string) => value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
-const collapse = (value: string) => value.normalize("NFKC").trim().replace(/\s+/g, " ");
+export const collapse = (value: string) => value.normalize("NFKC").trim().replace(/\s+/g, " ");
 const bad = () => new DomainError(422, "learning_answer_type");
 
 function pickNumber(answer: Answer, count: number) {
@@ -118,7 +180,7 @@ export function scoreAnswers(questions: Question[], answers: Answer[]): Scored {
     const answer = answers[index] ?? null;
     const max = questionMarks(item);
     switch (item.kind) {
-      case "text": case "translation": case "writing":
+      case "text": case "translation": case "writing": case "novel":
         pickText(answer);
         result.manualMax += max;
         result.detail.push(null);
@@ -138,6 +200,9 @@ export function scoreAnswers(questions: Question[], answers: Answer[]): Scored {
         result.detail.push(auto(max, given !== "" && item.accepted.some((entry) => fold(entry) === given)));
         break;
       }
+      case "rewrite":
+        result.detail.push(auto(max, rewriteCorrect(item, pickText(answer))));
+        break;
       case "find_mistake": {
         if (answer !== null && (typeof answer !== "object" || Array.isArray(answer))) throw bad();
         const given = answer as { wrong: string; correction: string } | null;
@@ -148,7 +213,7 @@ export function scoreAnswers(questions: Question[], answers: Answer[]): Scored {
       }
       case "punctuation": {
         const given = collapse(pickText(answer));
-        result.detail.push(auto(max, given !== "" && given === collapse(item.correct)));
+        result.detail.push(auto(max, given !== "" && [item.correct, ...(item.accepted ?? [])].some((entry) => collapse(entry) === given)));
         break;
       }
       case "reading": {
@@ -179,6 +244,9 @@ export function studentQuestion(item: Question) {
     case "mcq": return { kind: item.kind, section: item.section, prompt: item.prompt, options: item.options, marks: item.marks };
     case "complete": case "find_mistake": case "punctuation":
       return { kind: item.kind, prompt: item.prompt, marks: item.marks };
+    case "rewrite": return { kind: item.kind, prompt: item.prompt, word: item.word, marks: item.marks };
+    case "novel":
+      return { kind: item.kind, prompt: item.prompt, novel: item.novel, minWords: item.minWords, maxWords: item.maxWords, marks: item.marks };
     case "translation": return { kind: item.kind, direction: item.direction, source: item.source, marks: item.marks };
     case "writing":
       return { kind: item.kind, writingKind: item.writingKind, prompt: item.prompt, minWords: item.minWords, maxWords: item.maxWords, marks: item.marks };

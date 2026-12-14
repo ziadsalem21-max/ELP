@@ -37,7 +37,6 @@ export function MaterialsManager({ locale, lessonId, lessonTitle, onChanged }: {
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [previewing, setPreviewing] = useState("");
-  const [stamped, setStamped] = useState(false);
   const base = `${adminCourseUrl}/lessons/${encodeURIComponent(lessonId)}/materials`;
 
   async function load(quiet = false) {
@@ -149,16 +148,13 @@ export function MaterialsManager({ locale, lessonId, lessonTitle, onChanged }: {
                 )}
                 {previewing === item.id && item.kind !== "note" && (
                   <div className="co-preview">
-                    <label className="check-label">
-                      <input type="checkbox" checked={stamped} onChange={(event) => setStamped(event.target.checked)} />
-                      {t("Show it stamped, as a student receives it", "اعرضه مختوم زي ما الطالب بيستلمه")}
-                    </label>
+                    <p className="co-hint">{t("This preview shows exactly what a student receives, with the stamp. Download gives you the original file.", "المعاينة دي زي اللي الطالب بيستلمه بالظبط، بالختم. التحميل بيدّيك الملف الأصلي.")}</p>
                     <MaterialViewer
                       locale={locale}
                       kind={item.kind}
                       title={pick(item.title, locale)}
-                      viewSrc={`${adminCourseUrl}/materials/${item.id}/file?viewer=1${stamped ? "&stamped=1" : ""}`}
-                      downloadSrc={`${adminCourseUrl}/materials/${item.id}/file?download=1${stamped ? "&stamped=1" : ""}`}
+                      viewSrc={`${adminCourseUrl}/materials/${item.id}/file?viewer=1`}
+                      downloadSrc={`${adminCourseUrl}/materials/${item.id}/file?download=1`}
                       watermark={{ id: "Teacher preview", label: t("Teacher preview", "معاينة المدرّس") }}
                       onClose={() => setPreviewing("")}
                     />

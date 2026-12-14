@@ -40,6 +40,10 @@ class Superseded(Exception):
     """The job's claim was lost (expired or taken over), so this worker must stop writing."""
 
 
+class Canceled(Superseded):
+    """The teacher canceled the upload: its job row is gone, so stop FFmpeg and remove what was written."""
+
+
 def limit(name, default, lower, upper):
     value = int(environ.get(f"MEDIA_WORKER_{name}", default))
     if not lower <= value <= upper:
@@ -105,7 +109,11 @@ class Worker:
             log("media_progress_unavailable", sqlstate=exc.sqlstate)
             return
         if not alive:
-            raise Superseded
+            try:
+                exists = self.db.execute("SELECT 1 FROM media_job WHERE id = %s", (self.job.id,)).fetchone()
+            except psycopg.Error:
+                exists = True
+            raise Superseded if exists else Canceled
 
     def deadline(self, seconds):
         deadline = monotonic() + seconds
@@ -213,6 +221,10 @@ def handle(db, s3, bucket, job, limits, worker):
     try:
         duration_ms = transcode_job(s3, bucket, job, limits, tick, uploaded, worker.report)
         tick()
+    except Canceled:
+        log("media_job_canceled", jobId=str(job.id), assetId=str(job.asset_id))
+        clear_partial(s3, bucket, uploaded, job.id)
+        return
     except Superseded:
         log("media_job_superseded", jobId=str(job.id))
         clear_partial(s3, bucket, uploaded, job.id)

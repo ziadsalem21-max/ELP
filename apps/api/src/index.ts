@@ -10,17 +10,18 @@ import { approvedAdminHost, config, trustedOrigins } from "./config.js";
 import { db, initialize } from "./database.js";
 import { courseAdminRoutes, courseStudentRoutes } from "./course-routes.js";
 import { studentLearningRoutes, teacherLearningRoutes } from "./learning-routes.js";
-import { initializeLearning } from "./learning.js";
+import { initializeLearning, startLearningSweeps } from "./learning.js";
 import { initializeLessonMedia } from "./lesson-schema.js";
-import { abortLessonUploads, abortUpload, archiveLessonVideo, completeUpload, createLesson, createUpload, createUploadInput, partUrlsInput, signUploadParts, uploadStatus, createLessonInput, deleteLesson, grantPreview, lessonMetadataInput, publishLessonVideo, retryLessonVideo, streamPreview, teacherLessons, updateLesson, uploadLesson } from "./lessons.js";
+import { abortLessonUploads, abortUpload, cancelPendingVideo, archiveLessonVideo, completeUpload, createLesson, createUpload, createUploadInput, partUrlsInput, signUploadParts, uploadStatus, createLessonInput, deleteLesson, grantPreview, lessonMetadataInput, publishLessonVideo, retryLessonVideo, streamPreview, teacherLessons, updateLesson, uploadLesson } from "./lessons.js";
 import { adminDeviceRoutes, bindNewSession, deviceCookieMiddleware, enforceSessionDevice, initializeDevices, studentDeviceRoutes } from "./devices.js";
 import { startMailWorker } from "./mail.js";
 import { initializeAuthGuard, startAuthSweeps } from "./auth-guard.js";
 import { accessInput, changeStudentAccess, correctStudentName, resetStudentPassword, searchStudents, studentAccess, studentSearchInput } from "./student-access.js";
+import { studentSummary } from "./student-summary.js";
 import { initializeSettings, setStudentSelfReset, studentSelfResetEnabled } from "./settings.js";
 import { getStudentLessons, grantPlayback, leaseStatus, progressInput, recordProgress, streamAsset } from "./media.js";
 import { backfillReceiptFingerprints, initializeReceiptFingerprints, readPaymentReceipt, uploadPaymentReceipt, withDuplicateFlags } from "./payment-receipts.js";
-import { initializeRateLimit, limit, perDay, startRateLimitSweep } from "./user-rate-limit.js";
+import { initializeRateLimit, limit, perDay, perHour, startRateLimitSweep } from "./user-rate-limit.js";
 import {
   claimInput, claimReferenceInput, chooseCourse, clarificationInput, confirmInPerson, courses, createClaim, decideClaim, decisionInput,
   DomainError, findPaymentStudent, inPersonInput, listClaims, profile, publicIdInput, respondToClarification, updateClaimReference,
@@ -312,6 +313,14 @@ app.get("/api/v1/admin/students/:publicId/access", async (c) => {
   if (!student.success) return replyError(c, 404, "student_not_found");
   return c.json(await studentAccess(student.data));
 });
+app.get("/api/v1/admin/students/:publicId/summary", async (c) => {
+  const actor = await adminContext(c);
+  if (!actor) return replyError(c, 401, "sign_in_required");
+  await limit(c, { key: "student-summary", ...perHour(120), subject: actor.identity.user.id });
+  const student = publicIdInput.safeParse(c.req.param("publicId"));
+  if (!student.success) return replyError(c, 404, "student_not_found");
+  return c.json(await studentSummary(student.data));
+});
 app.post("/api/v1/admin/students/:publicId/reset-password", async (c) => {
   const actor = await adminContext(c);
   if (!actor) return replyError(c, 401, "sign_in_required");
@@ -433,6 +442,14 @@ app.delete(`${lessonAdminPath}/:id/uploads/:uploadId`, async (c) => {
   if (!await adminContext(c)) return replyError(c, 401, "sign_in_required");
   return c.json(await abortUpload(requiredLessonId(c.req.param("id")), requiredUploadId(c.req.param("uploadId"))));
 });
+// Decision 7: cancel the pending video at any stage (uploading, queued, processing, failed) and remove everything it stored.
+app.post(`${lessonAdminPath}/:id/cancel-upload`, async (c) => {
+  const actor = await adminContext(c);
+  if (!actor) return replyError(c, 401, "sign_in_required");
+  await limit(c, { key: "video-cancel", ...perHour(60), subject: actor.identity.user.id });
+  await parseBody(c, z.strictObject({}));
+  return c.json(await cancelPendingVideo(requiredLessonId(c.req.param("id"))));
+});
 app.delete(`${lessonAdminPath}/:id`, async (c) => {
   if (!await adminContext(c)) return replyError(c, 401, "sign_in_required");
   return c.json(await deleteLesson(requiredLessonId(c.req.param("id"))));
@@ -485,12 +502,14 @@ app.notFound((c) => replyError(c, 404, "not_found"));
 
 const worker = startMailWorker();
 const authSweeps = startAuthSweeps();
+const learningSweeps = startLearningSweeps();
 const server = serve({ fetch: app.fetch, port: config.PORT, hostname: "0.0.0.0" }, () => {
   console.log(JSON.stringify({ event: "api_listening", port: config.PORT }));
 });
 function shutdown() {
   clearInterval(worker);
   clearInterval(authSweeps);
+  clearInterval(learningSweeps);
   server.close(() => { void db.end(); });
 }
 process.once("SIGTERM", shutdown);

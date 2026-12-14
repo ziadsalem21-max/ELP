@@ -107,3 +107,9 @@
 .media-waiting span { color: var(--ink); font-size: .92rem; }
 .media-waiting .button { margin-block-start: 4px; }
 .media-autopublish { grid-column: 1 / -1; font-weight: 500; }
+/* Decision 7: a clearly dangerous, always-visible way to stop a video that is sending, waiting or processing. */
+.media-cancel { background: var(--red-ink); color: var(--on-pen, #fff); border: 1px solid var(--red-ink); font-weight: 800; }
+@media (hover: hover) and (pointer: fine) { .media-cancel:hover:not(:disabled) { background: color-mix(in srgb, var(--red-ink) 80%, #000); } }
+.media-cancel:disabled { opacity: .65; cursor: progress; }
+.media-offer { display: grid; gap: 6px; justify-items: start; padding: 14px 16px; border: 1px solid var(--warn-line); border-inline-start: 4px solid var(--red); border-radius: 12px; background: var(--bad-bg); color: var(--ink); }
+.media-offer strong { color: var(--bad-ink); }

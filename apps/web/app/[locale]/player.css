@@ -31,20 +31,21 @@
 .sv:not(.sv-active):not(.sv-paused) .sv-surface { cursor: none; }
 
 /* Forensic watermark: always above the video, below controls, never interactive. Light on purpose:
-   one drifting label (~25%) plus a few very faint copies (~8%). Only transform moves, so it stays on the compositor. */
+   one drifting label (~38%) plus eight faint copies (~13%), same wording and bold sans type as the stamp on images
+   and PDFs. Only transform moves, so it stays on the compositor. */
 .sv-wm { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; container-type: size; contain: strict; }
 .sv-wm-tag, .sv-wm-faint {
   position: absolute; display: block; white-space: nowrap; pointer-events: none;
-  font: 600 0.7rem/1.3 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: 0.03em;
-  color: #fff; text-shadow: 0 0 2px #000, 0 1px 2px #000;
+  font: 700 0.78rem/1.3 "DejaVu Sans", Verdana, Arial, sans-serif; letter-spacing: 0.01em;
+  color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 1px 1px 2px #000, -1px -1px 2px #000;
 }
 .sv-wm-tag {
-  left: 0; top: 0; opacity: 0.25; will-change: transform;
+  left: 0; top: 0; opacity: 0.38; font-size: 0.9rem; will-change: transform;
   --wx: 6; --wy: 12;
   transform: translate(calc(var(--wx) * 1cqw), calc(var(--wy) * 1cqh));
   transition: transform 4s ease-in-out;
 }
-.sv-wm-faint { opacity: 0.08; font-size: 0.8rem; transform: rotate(-12deg); }
+.sv-wm-faint { opacity: 0.13; font-size: 0.72rem; transform: rotate(-28deg); }
 
 /* Scrim behind controls */
 .sv::after {

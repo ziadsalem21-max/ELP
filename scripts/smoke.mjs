@@ -828,6 +828,186 @@ assert.equal(finalPaper.score, 83);
 assert.equal(finalPaper.feedback, "Good paragraph.");
 console.log("PASS exam builder: every question type, sealed timed paper, idempotent Start, no answer keys, exact auto marks, paste counts and marks-based grading");
 
+// ---- Round 3 -------------------------------------------------------------------------------------------------------
+// Rewrite and novel questions, dotted/underscore gaps, per-part teacher overrides, accept-for-everyone, soft delete and
+// restore, publish/unpublish and create idempotency, then the student summary the teacher reads.
+const round3 = {};
+{
+  const A3 = teachingPath, L3 = learningPath;
+  const grantYear1 = async (person) => json(await teacher(`${api}/admin/payments/in-person`, { body: {
+    publicId: person.publicId, courseId: courses[0].id, expectedPriceMinor: courses[0].priceMinor, reference: "round 3 smoke",
+  }, headers: { "Idempotency-Key": randomUUID() } }), `Grant ${person.name}`, [200, 201]);
+  const s1 = await enroll("Round Three One", courses[0]), s2 = await enroll("Round Three Two", courses[0]), s3 = await enroll("Round Three Three", courses[0]);
+  for (const person of [s1, s2, s3]) await grantYear1(person);
+  const head = { year: 1, kind: "quiz", title: bilingual("Round 3 unit test", "اختبار الجولة الثالثة"), instructions: bilingual("Answer all.", "أجب عن الكل.") };
+  const questions = [
+    { kind: "complete", prompt: "She ...... to school every day.", accepted: ["goes"], marks: 1 },
+    { kind: "rewrite", prompt: "It is a pity that he didn't come.", word: "regret", accepted: ["I regret that he didn't come"], marks: 2 },
+    { kind: "novel", prompt: "Why does the hero leave the village?", novel: "The Pearl", model: "KEYPOINTS-R3-POVERTY-GREED", minWords: 5, marks: 3 },
+    { kind: "mcq", prompt: "Pick one", options: ["a", "b", "c"], correct: 1, marks: 1 },
+    { kind: "punctuation", prompt: "where is tom", correct: "Where is Tom?", marks: 1 },
+    { kind: "reading", passage: "Tom has a dog.", items: [{ kind: "mcq", prompt: "Has Tom a dog?", options: ["yes", "no"], correct: 0, marks: 1 }, { kind: "short", prompt: "Name?", marks: 1 }] },
+  ];
+  const create = (body, key = randomUUID()) => teacher(`${A3}/assignments`, { body, headers: { "Idempotency-Key": key } });
+
+  // Gap markers (decision 6): 4+ dots, the ellipsis character and 2+ underscores are accepted; 3 dots, no gap and two gaps are not.
+  for (const [prompt, status] of [["She ...... to school", 201], ["She … to school", 201], ["She ____ to school", 201],
+    ["She ... to school", 422], ["She to school", 422], ["She ...... to ...... school", 422]]) {
+    const attempt = await create({ ...head, questions: [{ kind: "complete", prompt, accepted: ["goes"] }], publish: false });
+    assert.equal(attempt.status, status, `gap marker '${prompt}' answered ${attempt.status}`);
+    if (status === 201) await json(await teacher(`${A3}/assignments/${(await attempt.json()).assignment.id}/delete`, { body: {} }), "Remove the gap probe");
+  }
+
+  // Creation is idempotent: a replay returns the same row, parallel retries create one.
+  const key = randomUUID();
+  const first = await create({ ...head, questions, publish: true }, key);
+  assert.equal(first.status, 201);
+  const created = (await first.json()).assignment;
+  const replay = await create({ ...head, questions, publish: true }, key);
+  assert.equal(replay.status, 200, "An Idempotency-Key replay answers 200");
+  const replayed = await replay.json();
+  assert.equal(replayed.assignment.id, created.id); assert.equal(replayed.replayed, true);
+  const racing = await Promise.all([1, 2, 3].map(() => create({ ...head, title: bilingual("Round 3 race", "سباق"), questions, publish: false }, "round3-race-key-1234")));
+  const raceIds = new Set((await Promise.all(racing.map((reply) => reply.json()))).map((body) => body.assignment.id));
+  assert.equal(raceIds.size, 1, "Three parallel creates with one key make one assessment");
+  await json(await teacher(`${A3}/assignments/${[...raceIds][0]}/delete`, { body: {} }), "Remove the race probe");
+  assert.equal((await create({ ...head, questions, publish: false }, "x")).status, 422, "A malformed Idempotency-Key is refused");
+  const id = created.id;
+  assert.deepEqual(created.questions.map(({ kind }) => kind), ["complete", "rewrite", "novel", "mcq", "punctuation", "reading"], "The new kinds are stored");
+
+  // A student never receives keys, models, accepted answers or override history.
+  const view = (await json(await s1.request(L3), "Student view")).assignments.find((item) => item.id === id);
+  const raw = JSON.stringify(view);
+  for (const forbidden of ['"accepted"', '"model"', '"correct"', '"overrides"', "KEYPOINTS-R3", "I regret that"]) assert(!raw.includes(forbidden), `The student payload leaks ${forbidden}`);
+  assert.equal(view.questions[1].word, "regret"); assert.equal(view.questions[2].novel, "The Pearl");
+
+  // Auto-marking: dotted gap, rewrite (curly quote, case, final stop, given word required), mcq, punctuation.
+  const answers = (...parts) => ({ answers: parts });
+  const sub1 = (await json(await s1.request(`${L3}/assignments/${id}/submit`, { body: answers("Goes", "I REGRET that he didn’t come.", "He is poor and wants wealth for his family.", 1, "Where is Tom?", [0, "Tom"]) } ), "First submission", [200, 201])).submission;
+  const sub2 = (await json(await s2.request(`${L3}/assignments/${id}/submit`, { body: answers("walks", "I regret that he didn't come", "Because of greed.", 0, "where is Tom?", [0, "Tom"]) } ), "Second submission", [200, 201])).submission;
+  const sub3 = (await json(await s3.request(`${L3}/assignments/${id}/submit`, { body: answers("  Walks ", "He regrets not coming.", "He wants to travel.", 2, "Where is Tom?", [1, "x"]) } ), "Third submission", [200, 201])).submission;
+  assert.deepEqual(sub1.autoDetail.slice(0, 5), [1, 2, null, 1, 1], "Dots gap, rewrite, mcq and punctuation are auto-marked; the novel waits");
+  assert.equal(sub2.autoDetail[0], 0); assert.equal(sub2.autoDetail[1], 2);
+  assert.equal(sub3.autoDetail[1], 0, "A rewrite without the given word earns nothing");
+  assert(!JSON.stringify(sub1).includes("overrides"), "The student's own submission shape carries no override history");
+  const wordless = (await json(await create({ ...head, title: bilingual("Round 3 word rule", "قاعدة الكلمة"), questions: [{ kind: "rewrite", prompt: "He left.", word: "go", accepted: ["He went to go"] }], publish: true }), "Word rule quiz", [201])).assignment;
+  const bypass = (await json(await s1.request(`${L3}/assignments/${wordless.id}/submit`, { body: answers("He went to goes") }), "Word rule submission", [200, 201])).submission;
+  assert.equal(bypass.autoDetail[0], 0, "The given word must appear as a whole word");
+
+  // Teacher override per part, validation, totals, history.
+  const teacherRows = async () => (await json(await teacher(`${A3}/assignments/${id}/submissions`), "Teacher submissions")).submissions;
+  const row3 = (await teacherRows()).find((item) => item.id === sub3.id);
+  assert(Array.isArray(row3.rawAutoDetail)); assert.deepEqual(row3.overrides, {});
+  const override = (submissionId, body, request = teacher) => request(`${A3}/submissions/${submissionId}/override`, { body });
+  let changed = await json(await override(sub3.id, { key: "3", marks: 1 }), "Override the mcq part");
+  assert.equal(changed.submission.autoDetail[3], 1); assert.equal(changed.submission.overrides["3"], 1);
+  assert.equal(changed.submission.overrideLog.length, 1);
+  assert.equal(changed.submission.overrideLog[0].from, 0); assert.equal(changed.submission.overrideLog[0].to, 1);
+  assert(changed.submission.overrideLog[0].by, "The override records who made it");
+  const seen3 = (await json(await s3.request(L3), "Student sees the override")).submissions.find((item) => item.id === sub3.id);
+  assert.equal(seen3.autoDetail[3], 1, "The student sees the overridden mark"); assert.equal(seen3.overrides, undefined); assert.equal(seen3.rawAutoDetail, undefined);
+  changed = await json(await override(sub3.id, { key: "5.0", marks: 1 }), "Override a reading item");
+  assert.equal(changed.submission.autoDetail[5][0], 1);
+  for (const bad of [{ key: "5.1", marks: 1 }, { key: "9", marks: 1 }, { key: "2", marks: 1 }, { key: "3", marks: 1.5 }, { key: "3", marks: 0.25 },
+    { key: "x", marks: 1 }, { key: "0", marks: -1 }, { key: "0", marks: 99 }]) {
+    const refused = await override(sub3.id, bad);
+    assert([400, 422].includes(refused.status), `Override ${JSON.stringify(bad)} answered ${refused.status}`);
+  }
+  assert.equal((await override(sub3.id, { key: "3", marks: 1 }, s3.request)).status, 403, "A student cannot override marks");
+  const graded3 = (await json(await teacher(`${A3}/submissions/${sub3.id}/grade`, { body: { marks: { 2: 2, "5.1": 1 }, feedback: "ok" } }), "Hand-mark the novel part")).submission;
+  assert.equal(graded3.earnedMarks, 6); assert.equal(graded3.score, 60);
+  assert.deepEqual(graded3.overrides, { 3: 1, "5.0": 1 }, "Hand-marking keeps the overrides");
+  const lowered = await json(await override(sub3.id, { key: "3", marks: 0 }), "Override again");
+  assert.equal(lowered.submission.earnedMarks, 5); assert.equal(lowered.submission.score, 50);
+  assert.equal(lowered.submission.overrideLog.filter((entry) => entry.key === "3").length, 2, "History keeps old -> new for every change");
+  const cleared = await json(await override(sub3.id, { key: "3", marks: null }), "Clear an override");
+  assert.equal(cleared.submission.autoDetail[3], 0); assert.equal(cleared.submission.earnedMarks, 5);
+  // The student sees each hand-marked part's marks (the novel answer and the reading short answer) after grading.
+  const gradedView = (await json(await s3.request(L3), "Student result after grading")).submissions.find((item) => item.id === sub3.id);
+  assert.equal(gradedView.manualMarks["2"], 2, "The student can read the marks for the novel part"); assert.equal(gradedView.manualMarks["5.1"], 1);
+  await json(await teacher(`${A3}/submissions/${sub1.id}/grade`, { body: { marks: { 2: 3, "5.1": 1 }, feedback: "great" } }), "Hand-mark the first student");
+
+  // Accept for everyone: the wording joins the accepted list and every submission is re-marked; overrides and hand marks survive.
+  const before = await teacherRows();
+  const b2 = before.find((item) => item.id === sub2.id), b3 = before.find((item) => item.id === sub3.id);
+  assert.equal(b2.autoDetail[0], 0);
+  const accepted = await json(await teacher(`${A3}/assignments/${id}/accept-answer`, { body: { submissionId: sub2.id, index: 0 } }), "Accept for everyone");
+  assert.equal(accepted.changed, 2, "Both students who wrote the same wording were re-marked");
+  const a3 = accepted.submissions.find((item) => item.id === sub3.id);
+  assert.equal(accepted.submissions.find((item) => item.id === sub2.id).autoDetail[0], 1); assert.equal(a3.autoDetail[0], 1);
+  assert.equal(a3.earnedMarks, b3.earnedMarks + 1);
+  assert.deepEqual(a3.manualMarks, b3.manualMarks); assert.deepEqual(a3.overrides, b3.overrides);
+  assert(accepted.assignment.questions[0].accepted.includes("walks"));
+  assert.equal((await teacher(`${A3}/assignments/${id}/accept-answer`, { body: { submissionId: sub2.id, index: 0 } })).status, 409, "Accepting the same answer twice conflicts");
+  assert.equal((await teacher(`${A3}/assignments/${id}/accept-answer`, { body: { submissionId: sub2.id, index: 3 } })).status, 422, "An mcq cannot be accepted for everyone");
+  assert.equal((await s2.request(`${A3}/assignments/${id}/accept-answer`, { body: { submissionId: sub2.id, index: 0 } })).status, 403);
+  const punctuation = (await json(await create({ ...head, title: bilingual("Round 3 accept", "قبول"), questions: [
+    { kind: "punctuation", prompt: "where is tom", correct: "Where is Tom?" }, { kind: "rewrite", prompt: "He left.", word: "departed", accepted: ["He departed"] }], publish: true }), "Accept probe", [201])).assignment;
+  const probe = (await json(await s1.request(`${L3}/assignments/${punctuation.id}/submit`, { body: answers("Where is Tom ?", "he DEPARTED early.") }), "Accept probe submission", [200, 201])).submission;
+  assert.equal(probe.autoDetail[0], 0);
+  assert.equal((await json(await teacher(`${A3}/assignments/${punctuation.id}/accept-answer`, { body: { submissionId: probe.id, index: 0 } }), "Accept punctuation")).changed, 1);
+  assert.equal((await json(await teacher(`${A3}/assignments/${punctuation.id}/accept-answer`, { body: { submissionId: probe.id, index: 1 } }), "Accept rewrite")).submissions[0].score, 100);
+
+  // Soft delete -> students lose it at once -> restore -> works again; submissions are kept.
+  const temp = (await json(await create({ ...head, title: bilingual("Round 3 temporary", "مؤقت"), questions: [{ kind: "mcq", prompt: "q", options: ["a", "b"], correct: 0 }], publish: true }), "Temporary quiz", [201])).assignment;
+  assert((await json(await s1.request(L3), "Before delete")).assignments.some((item) => item.id === temp.id));
+  const deleted = (await json(await teacher(`${A3}/assignments/${temp.id}/delete`, { body: {} }), "Delete a published assessment")).assignment;
+  assert(deleted.deletedAt && deleted.purgeAt, "The deleted assessment shows when it will be purged");
+  assert(!(await json(await s1.request(L3), "After delete")).assignments.some((item) => item.id === temp.id), "Students stop seeing it at once");
+  assert.equal((await s1.request(`${L3}/assignments/${temp.id}/start`, { body: {} })).status, 404);
+  assert.equal((await s1.request(`${L3}/assignments/${temp.id}/submit`, { body: { answers: [0] } })).status, 404);
+  assert((await json(await teacher(A3), "Teacher list")).assignments.find((item) => item.id === temp.id)?.deletedAt, "The teacher still lists it, marked deleted");
+  assert.equal((await teacher(`${A3}/assignments/${temp.id}/publish`, { body: {} })).status, 404, "A deleted assessment cannot be edited");
+  assert.equal((await json(await teacher(`${A3}/assignments/${temp.id}/restore`, { body: {} }), "Restore")).assignment.deletedAt, null);
+  await json(await s1.request(`${L3}/assignments/${temp.id}/submit`, { body: { answers: [0] } }), "Submit after restore", [200, 201]);
+  await json(await teacher(`${A3}/assignments/${temp.id}/delete`, { body: {} }), "Delete after a submission exists");
+  if (sql) assert.equal(sql(`SELECT count(*) FROM learning_submission WHERE assignment_id='${temp.id}'`), "1", "Deleting keeps the submissions");
+
+  // Publish confirmation flow: publish, undo, republish; undo is refused once a student has started.
+  const undoable = (await json(await create({ ...head, title: bilingual("Round 3 undo", "تراجع"), questions: [{ kind: "mcq", prompt: "q", options: ["a", "b"], correct: 0 }], publish: false }), "Undoable quiz", [201])).assignment;
+  assert(!(await json(await s1.request(L3), "Draft")).assignments.some((item) => item.id === undoable.id));
+  await json(await teacher(`${A3}/assignments/${undoable.id}/publish`, { body: {} }), "Publish");
+  assert((await json(await s1.request(L3), "Published")).assignments.some((item) => item.id === undoable.id));
+  assert.equal((await json(await teacher(`${A3}/assignments/${undoable.id}/unpublish`, { body: {} }), "Undo publish")).assignment.publishedAt, null);
+  assert(!(await json(await s1.request(L3), "Unpublished")).assignments.some((item) => item.id === undoable.id), "Students lose it again");
+  await json(await teacher(`${A3}/assignments/${undoable.id}/publish`, { body: {} }), "Republish");
+  await json(await s2.request(`${L3}/assignments/${undoable.id}/start`, { body: {} }), "A student starts it", [200, 201]);
+  const stuck = await teacher(`${A3}/assignments/${undoable.id}/unpublish`, { body: {} });
+  assert.equal(stuck.status, 409); assert.equal((await stuck.json()).error.code, "assignment_has_activity");
+  assert.equal((await s1.request(`${A3}/assignments/${undoable.id}/unpublish`, { body: {} })).status, 403);
+  Object.assign(round3, { s1, s2, s3, assignmentId: id, sub1, sub3 });
+  console.log("PASS round 3 assessments: rewrite + novel + dotted gaps, idempotent create, overrides with history, accept-for-everyone, student sees hand-marked parts, soft delete/restore, publish undo until first activity");
+}
+
+// Round 3 summary: the teacher's detailed view of one student (decision 1). Progress, grades and tickets in one response, no payment secrets.
+{
+  const { s1 } = round3;
+  const ticket = (await json(await s1.request(`${learningPath}/tickets`, { body: { subject: "Round 3 help", body: "Please explain the rewrite question." } }), "Summary ticket", [200, 201])).ticket;
+  await json(await teacher(`${teachingPath}/tickets/${ticket.id}/messages`, { body: { body: "Use the given word once." } }), "Summary ticket reply");
+  const summaryPath = (publicId) => `${api}/admin/students/${encodeURIComponent(publicId)}/summary`;
+  const summary = await json(await teacher(summaryPath(s1.publicId)), "Student summary");
+  assert.equal(summary.identity.publicId, s1.publicId); assert.equal(summary.identity.year, 1);
+  assert.equal(summary.access.active, true);
+  const row = summary.assessments.rows.find((item) => item.assignmentId === round3.assignmentId);
+  assert(row, "The summary lists the round 3 test"); assert.equal(row.status, "graded"); assert.equal(row.totalMarks, 10);
+  assert.equal(row.submissionId, round3.sub1.id);
+  assert(row.earnedMarks > 0 && row.score === Math.round((row.earnedMarks / row.totalMarks) * 100), "Earned marks and score agree");
+  assert(summary.assessments.gradedCount >= 1 && summary.assessments.averageScore !== null);
+  const supportThread = summary.support.tickets.find((item) => item.id === ticket.id);
+  assert.equal(supportThread.messages.length, 2); assert.equal(supportThread.messages.at(-1).sender, "teacher");
+  assert(Array.isArray(summary.video.units) && summary.video.totalLessons >= 1, "Video progress lists the lessons");
+  const flat = JSON.stringify(summary);
+  for (const forbidden of ['"reference"', "round 3 smoke", "receiptBytes", "objectKey", "password", "totpSecret"]) assert(!flat.includes(forbidden), `The summary leaks ${forbidden}`);
+  assert.equal((await student(summaryPath(s1.publicId))).status, 403, "Students cannot read a summary");
+  assert.equal((await guest(summaryPath(s1.publicId))).status, 401);
+  assert.equal((await teacher(summaryPath("STU-1999-000001"))).status, 404, "An unknown ID is a 404");
+  assert.equal((await teacher(summaryPath("not-an-id"))).status, 404);
+  assert.equal((await teacher(summaryPath(round3.s2.publicId))).status, 200);
+  // The page the teacher opens is server-rendered behind the same guard.
+  { const page = await guest(`/en/teacher/students/${s1.publicId}`); assert(page.status < 500 && !(await page.text()).includes(s1.name), "The summary page shell holds no student data for a guest"); }
+  console.log("PASS student summary: progress, grades, tickets and access in one response; no payment reference or receipt data; students 403, guests 401, unknown ID 404");
+}
+
 const teacherLessonsPath = `${api}/admin/media/lessons`;
 const fixturePath = process.env.ZIAD_SMOKE_VIDEO;
 const upload = fixturePath ? readFileSync(fixturePath) : null;
@@ -1413,12 +1593,18 @@ assert.equal(retitled.sizeBytes, pdfOriginal.byteLength, "Retitling keeps the fi
 assert.equal((await teacher(`${courseAdmin}/materials/${randomUUID()}`, { method: "PUT", body: { title: bilingual("x", "x") } })).status, 404);
 console.log("PASS materials (teacher): plain-text notes, PDF and PNG upload, reorder, edit, wrong type and oversize refused");
 
-// The teacher sees the exact upload. A student gets a stamped copy.
+// Round 3 (decision 8): the teacher's on-screen preview carries the same kind of stamp students get ("Teacher preview"),
+// while the explicit download (?download=1) stays byte-identical to what was uploaded.
 const teacherPdf = await teacher(`${courseAdmin}/materials/${pdfMaterial.id}/file`);
 assert.equal(teacherPdf.status, 200);
-assert.deepEqual(await bytes(teacherPdf), pdfOriginal, "The teacher copy is byte-identical to the upload");
-assert.deepEqual(await bytes(await teacher(`${courseAdmin}/materials/${pngMaterial.id}/file`)), pngOriginal);
-assert(!(await bytes(await teacher(`${courseAdmin}/materials/${pdfMaterial.id}/file?stamped=1`))).equals(pdfOriginal), "The teacher can preview the stamped copy");
+const teacherPdfBytes = await bytes(teacherPdf);
+assert(!teacherPdfBytes.equals(pdfOriginal), "The teacher's preview copy is stamped");
+assert(pdfText(teacherPdfBytes).includes("Teacher preview") || pdfText(teacherPdfBytes).toLowerCase().includes(Buffer.from("Teacher preview").toString("hex")), "The teacher preview PDF carries the Teacher preview stamp");
+assert.deepEqual(await bytes(await teacher(`${courseAdmin}/materials/${pdfMaterial.id}/file?download=1`)), pdfOriginal, "The teacher's download is byte-identical to the upload");
+assert.deepEqual(await bytes(await teacher(`${courseAdmin}/materials/${pngMaterial.id}/file?download=1`)), pngOriginal);
+const teacherPng = await bytes(await teacher(`${courseAdmin}/materials/${pngMaterial.id}/file`));
+assert(!teacherPng.equals(pngOriginal) && teacherPng.subarray(0, 8).equals(pngOriginal.subarray(0, 8)), "The teacher's image preview is a stamped PNG");
+assert(!(await bytes(await teacher(`${courseAdmin}/materials/${pdfMaterial.id}/file?stamped=1`))).equals(pdfOriginal), "?stamped=1 still shows what a student receives");
 assert.equal((await student(`${courseAdmin}/materials/${pdfMaterial.id}/file`)).status, 403);
 assert.equal((await guest(`${courseAdmin}/materials/${pdfMaterial.id}/file`)).status, 401);
 const materialUrl = (lessonId, materialId, query = "") => `${api}/course/lessons/${lessonId}/materials/${materialId}/file${query}`;
@@ -1435,6 +1621,13 @@ const stampedPdfBytes = await bytes(stampedPdf);
 assert(!stampedPdfBytes.equals(pdfOriginal), "A student's PDF is re-serialized with a stamp");
 assert.match(stampedPdfBytes.toString("latin1", 0, 8), /^%PDF-/);
 assert(hasStamp(stampedPdfBytes, enrollment.user.publicId), "The PDF carries the student's public ID");
+// Round 3 (decision 8): ID and date/time only. No email and no name anywhere in the student's copy.
+{
+  const stampedText = pdfText(stampedPdfBytes), local = email.split("@")[0];
+  assert(!stampedText.includes(email) && !stampedText.includes(local), "The student's PDF stamp contains no email");
+  assert(!stampedPdfBytes.includes(Buffer.from(local, "latin1").toString("hex")) && !stampedPdfBytes.includes(local), "No email local part hides in the PDF bytes");
+  assert(stampedText.includes("UTC") || stampedText.toLowerCase().includes(Buffer.from("UTC").toString("hex")), "The PDF stamp carries a UTC time");
+}
 assert(!hasStamp(pdfOriginal, enrollment.user.publicId));
 assert.match((await student(materialUrl(seedLessonId, pdfMaterial.id))).headers.get("content-disposition"), /^inline\b/i, "Viewing is inline");
 const stampedPng = await student(materialUrl(seedLessonId, pngMaterial.id, "?download=1"));
@@ -1808,3 +2001,82 @@ if (expiryChecked) {
   console.log("PASS expired resumable upload is swept: asset failed with upload_interrupted");
 }
 await json(await removeLesson(teacher, expiryLesson.id), "Delete the expiry lesson");
+
+// ---- Round 3: cancel a video upload at any stage (decision 7) --------------------------------------------------------
+{
+  const cancelPath = (lessonId) => `${teacherLessonsPath}/${lessonId}/cancel-upload`;
+  const lesson = await makeLesson("Cancel while converting");
+  const idle = await makeLesson("Cancel with nothing pending");
+  assert.equal((await teacher(cancelPath(idle.id), { body: {} })).status, 409, "Nothing pending: nothing to cancel");
+  assert.equal((await student(cancelPath(lesson.id), { body: {} })).status, 403, "Students cannot cancel an upload");
+  assert.equal((await guest(cancelPath(lesson.id), { body: {} })).status, 401);
+  assert.equal((await teacher(cancelPath(randomUUID()), { body: {} })).status, 404, "An unknown lesson is a 404");
+  assert.equal((await teacher(cancelPath("not-a-uuid"), { body: {} })).status, 404);
+  // 1) cancel during the upload itself
+  const hold = await makeLesson("Cancel during upload");
+  const partial = await json(await createUploadCall(teacher, hold.id, { size: junk.byteLength, mime: "video/mp4" }), "Start an upload to cancel", [201]);
+  assert.equal((await lessonRow(hold.id)).pendingAsset.status, "uploading");
+  const duringUpload = await json(await teacher(cancelPath(hold.id), { body: {} }), "Cancel while uploading");
+  assert.equal(duringUpload.stage, "uploading"); assert.equal(duringUpload.hasVideo, false);
+  assert.equal((await lessonRow(hold.id)).pendingAsset, null, "The lesson has no pending video after the cancel");
+  assert.equal((await teacher(`${uploadsFor(hold.id)}/${partial.uploadId}`)).status, 404, "The upload session is closed");
+  if (sql) assert.equal(sql(`SELECT count(*) FROM media_asset WHERE lesson_id='${hold.id}'`), "0");
+  // 2) cancel after every byte arrived: queued or processing, the worker stops its FFmpeg
+  if (large) {
+    const big = await json(await createUploadCall(teacher, lesson.id, { size: large.byteLength, mime: "video/mp4" }), "Start the upload that will be canceled mid-conversion", [201]);
+    const urls = await urlsFor(lesson.id, big.uploadId, Array.from({ length: big.partCount }, (_, i) => i + 1));
+    for (let part = 1; part <= big.partCount; part += 1) {
+      assert.equal((await putPart(urls[part], large.subarray((part - 1) * partSize, Math.min(large.byteLength, part * partSize)))).status, 200);
+    }
+    await json(await teacher(`${uploadsFor(lesson.id)}/${big.uploadId}/complete`, { body: {} }), "Complete before canceling", [202]);
+    let stage = null;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      stage = (await lessonRow(lesson.id)).pendingAsset?.status;
+      if (stage === "processing" || stage === "ready" || stage === "failed") break;
+      await delay(150);
+    }
+    const slow = stage === "processing" ? 1 : 0;
+    const canceled = await json(await teacher(cancelPath(lesson.id), { body: {} }), "Cancel while converting");
+    assert(["queued", "processing", "ready"].includes(canceled.stage), `canceled at ${canceled.stage}`);
+    assert.equal(canceled.hasVideo, false); assert.equal(canceled.storage, "removed");
+    assert.equal((await lessonRow(lesson.id)).pendingAsset, null);
+    assert.equal((await teacher(cancelPath(lesson.id), { body: {} })).status, 409, "A second cancel finds nothing");
+    if (sql) {
+      let left = "?";
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        left = sql(`SELECT (SELECT count(*) FROM media_asset WHERE lesson_id='${lesson.id}')||'/'||(SELECT count(*) FROM media_job j JOIN media_asset a ON a.id=j.asset_id WHERE a.lesson_id='${lesson.id}')||'/'||(SELECT count(*) FROM media_upload WHERE lesson_id='${lesson.id}')`);
+        if (left === "0/0/0") break;
+        await delay(1000);
+      }
+      assert.equal(left, "0/0/0", "No asset, job or upload row survives the cancel");
+      // The worker must not resurrect it: it has had time to see the job disappear.
+      await delay(6000);
+      assert.equal(sql(`SELECT count(*) FROM media_asset WHERE lesson_id='${lesson.id}'`), "0", "The worker did not recreate the asset");
+    }
+    console.log(`PASS cancel upload: refused for students/guests/idle/unknown lessons, removed while uploading and while ${canceled.stage}${slow ? " (worker was converting)" : ""}, rows and storage gone, second cancel 409`);
+  } else {
+    console.log("SKIP cancel while converting: ZIAD_SMOKE_COMPOSE is not set, so no test video can be generated");
+  }
+  // 3) a published video is never touched by a cancel: a replacement can be canceled while the published one keeps playing
+  assert.equal((await teacher(cancelPath(seedLessonId), { body: {} })).status, 409, "A lesson with only a published video has nothing to cancel");
+  const stillPlays = await student(`${api}/playback/lease`, { body: { lessonId: seedLessonId } });
+  assert([200, 403].includes(stillPlays.status), "The seeded lesson stays reachable after a refused cancel");
+  for (const id of [lesson.id, idle.id, hold.id]) await json(await removeLesson(teacher, id), "Delete the cancel lesson", [200]);
+  console.log("PASS cancel upload on a published-only lesson is refused (409) and the published video is untouched");
+}
+
+// ---- Round 3: the summary of a student with payments, receipts and watch progress ---------------------------------------------
+{
+  const publicId = enrollment.user.publicId;
+  const summary = await json(await teacher(`${api}/admin/students/${encodeURIComponent(publicId)}/summary`), "Summary of the main student");
+  const flat = JSON.stringify(summary);
+  assert(!flat.includes("Synthetic smoke payment") && !flat.includes("Synthetic yearly payment"), "Payment references never reach the summary");
+  assert(!flat.includes("%PDF") && !/"receipt"/.test(flat) && !flat.includes("receiptKey"), "No receipt bytes or storage keys in the summary");
+  assert(summary.payments.length >= 1 && summary.payments.every((claim) => typeof claim.hasReceipt === "boolean" && !("reference" in claim) && !("receiptKey" in claim)), "Payments list shows facts only");
+  assert(summary.payments.some((claim) => claim.hasReceipt), "The student's receipt is only flagged, never included");
+  assert(summary.video.units.flatMap((unit) => unit.lessons).some((entry) => entry.started), "Watch progress appears");
+  assert(summary.assessments.rows.some((entry) => entry.status === "graded"), "Graded work appears");
+  assert(summary.support.tickets.some((entry) => entry.messages.length >= 2), "The private support thread appears");
+  assert(Date.parse(summary.generatedAt) > Date.now() - 60_000);
+  console.log("PASS summary of the paying student: progress, grades and tickets present; payment references and receipt bytes absent");
+}

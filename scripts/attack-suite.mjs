@@ -15,7 +15,7 @@ import { createRequire } from "node:module";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseEnv } from "node:util";
-import { deflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Configuration
@@ -1499,6 +1499,468 @@ await attack("J02", "unverified-account sweep: a 25 h old unverified account is 
 
 // ---- Production-only controls that cannot be exercised on the demo stack ---------------------------------------------------------
 report("SKIP", "K01", "production enrollment token for the teacher authenticator", "DEMO_MODE=true on this stack; enforced only when DEMO_MODE=false (covered by docs/going-live.md steps)");
+
+// =====================================================================================================================
+// Round 3 attack surface. L: assessments (rewrite/novel, overrides, accept-for-everyone, soft delete, publish undo, idempotency),
+// M: student summary, cancel-upload and stamps, N: rate limits (last, because it empties the teacher's write buckets).
+const A3 = `${api}/admin/learning`;
+const L3 = `${api}/learning`;
+const r3 = {};
+const forbiddenKeys = new Set(["accepted", "model", "correct", "correctOption", "correctAnswer", "overrides", "rawAutoDetail", "overrideLog"]);
+const keyHits = (value, path = "$") => Array.isArray(value) ? value.flatMap((entry, i) => keyHits(entry, `${path}[${i}]`))
+  : value && typeof value === "object" ? Object.entries(value).flatMap(([name, entry]) => [...(forbiddenKeys.has(name) ? [`${path}.${name}`] : []), ...keyHits(entry, `${path}.${name}`)]) : [];
+const markerLeak = /ATKMODEL9931|atkaccepted9931|atkrewrite9931/;
+const create3 = (body, key = randomUUID()) => teacher(`${A3}/assignments`, { body, headers: { "Idempotency-Key": key } });
+const head3 = (title) => ({ year: 1, kind: "quiz", title: { en: title, ar: title }, instructions: { en: "Answer.", ar: "أجب." } });
+const mcq3 = [{ kind: "mcq", prompt: "q", options: ["a", "b"], correct: 0 }];
+const answers3 = (...parts) => ({ answers: parts });
+const teacherRows3 = async (assignmentId) => expectStatus(await teacher(`${A3}/assignments/${assignmentId}/submissions`), 200, "teacher submissions").json.submissions;
+
+await attack("L00", "fixture: a rewrite + novel + dotted-gap assessment with two students' submissions (year 1, paid)", async () => {
+  await teacherSession();
+  r3.d = await newStudent("Delta", { course: 0 }); await payFor(r3.d);
+  r3.e = await newStudent("Echo", { course: 0 }); await payFor(r3.e);
+  r3.f = await newStudent("Foxtrot", { course: 1 }); await payFor(r3.f);
+  const questions = [
+    { kind: "complete", prompt: "She ...... to school every day.", accepted: ["goes", "atkaccepted9931"], marks: 1 },
+    { kind: "rewrite", prompt: "It is a pity that he didn't come.", word: "regret", accepted: ["I regret that he didn't come", "atkrewrite9931 regret"], marks: 2 },
+    { kind: "novel", prompt: "Why does the hero leave the village?", novel: "The Pearl", model: "ATKMODEL9931 poverty greed", minWords: 5, marks: 3 },
+    { kind: "mcq", prompt: "Pick one", options: ["a", "b", "c"], correct: 1, marks: 1 },
+    { kind: "punctuation", prompt: "where is tom", correct: "Where is Tom?", marks: 1 },
+    { kind: "reading", passage: "Tom has a dog.", items: [{ kind: "mcq", prompt: "Has Tom a dog?", options: ["yes", "no"], correct: 0, marks: 1 }, { kind: "short", prompt: "Name?", marks: 1 }] },
+  ];
+  const created = expectStatus(await create3({ ...head3("Attack round 3"), questions, publish: true }), 201, "create");
+  r3.id = created.json.assignment.id; r3.questions = questions;
+  assert.deepEqual(created.json.assignment.questions.map((q) => q.kind), ["complete", "rewrite", "novel", "mcq", "punctuation", "reading"]);
+  const sd = expectStatus(await r3.d.jar(`${L3}/assignments/${r3.id}/submit`, { body: answers3("goes", "I REGRET that he didn’t come.", "Poverty and greed drive him away.", 1, "Where is Tom?", [0, "Tom"]) }), [200, 201], "D submit");
+  const se = expectStatus(await r3.e.jar(`${L3}/assignments/${r3.id}/submit`, { body: answers3("<img src=x onerror=alert(1)>", "He did not go", "x y z w v u", 2, "where is tom", [1, "no"]) }), [200, 201], "E submit");
+  r3.subD = sd.json.submission.id; r3.subE = se.json.submission.id;
+  assert.deepEqual(sd.json.submission.autoDetail.slice(0, 5), [1, 2, null, 1, 1], "dots gap, rewrite with a curly quote, mcq, punctuation auto-marked");
+  assert.equal(se.json.submission.autoDetail[1], 0, "a rewrite without the given word earns nothing");
+  return "3 paid students, 1 assessment, 2 submissions";
+});
+
+await attack("L01", "teacher whose authenticator is stale (31 min) is refused (403 admin_totp_required) on every new admin route and nothing changes", async () => {
+  needDb();
+  assert(r3.id, "fixture missing");
+  const session = (await teacher(`${auth}/get-session`)).json?.session?.id;
+  assert(session);
+  const calls = [
+    ["GET", `${api}/admin/students/${r3.d.publicId}/summary`], ["POST", `${A3}/submissions/${r3.subD}/override`, { key: "3", marks: 0 }],
+    ["POST", `${A3}/assignments/${r3.id}/accept-answer`, { submissionId: r3.subE, index: 0 }], ["POST", `${A3}/assignments/${r3.id}/delete`, {}],
+    ["POST", `${A3}/assignments/${r3.id}/restore`, {}], ["POST", `${A3}/assignments/${r3.id}/unpublish`, {}], ["POST", `${A3}/assignments/${r3.id}/publish`, {}],
+    ["POST", `${A3}/assignments`, { ...head3("stale"), questions: mcq3, publish: true }], ["POST", `${api}/admin/media/lessons/${seedLessonId}/cancel-upload`, {}],
+  ];
+  const before = sql(`SELECT deleted_at IS NULL, published_at IS NOT NULL FROM learning_assignment WHERE id='${r3.id}'`);
+  try {
+    sql(`UPDATE admin_factor_session SET last_used_at=clock_timestamp()-interval '31 minutes' WHERE session_id='${session}'`);
+    for (const [method, path, body] of calls) {
+      const response = await teacher(path, { method, ...(body === undefined ? {} : { body }) });
+      assert.equal(response.status, 403, `${method} ${path} -> ${response.status}`);
+      assert.equal(response.code, "admin_totp_required", `${method} ${path} -> ${response.code}`);
+    }
+  } finally { sql(`UPDATE admin_factor_session SET last_used_at=clock_timestamp() WHERE session_id='${session}'`); }
+  assert.equal(sql(`SELECT deleted_at IS NULL, published_at IS NOT NULL FROM learning_assignment WHERE id='${r3.id}'`), before, "state changed behind a refused call");
+  assert.equal(sql(`SELECT count(*) FROM learning_assignment WHERE title->>'en'='stale'`), "0", "a refused create made a row");
+  return `${calls.length} routes`;
+});
+
+await attack("L02", "students (own year, other year, the owner of the submission) and guests are refused on every new admin route with real ids; nothing changes", async () => {
+  assert(r3.id);
+  const calls = [
+    ["GET", `${api}/admin/students/${r3.d.publicId}/summary`], ["GET", `${api}/admin/students/${r3.e.publicId}/summary`],
+    ["POST", `${A3}/submissions/${r3.subD}/override`, { key: "3", marks: 1 }], ["POST", `${A3}/assignments/${r3.id}/accept-answer`, { submissionId: r3.subE, index: 0 }],
+    ["POST", `${A3}/assignments/${r3.id}/delete`, {}], ["POST", `${A3}/assignments/${r3.id}/restore`, {}], ["POST", `${A3}/assignments/${r3.id}/unpublish`, {}],
+    ["POST", `${A3}/assignments/${r3.id}/publish`, {}], ["POST", `${A3}/assignments/${r3.id}/update`, { ...head3("hijack"), questions: mcq3, publish: true }],
+    ["POST", `${A3}/assignments`, { ...head3("student-made"), questions: mcq3, publish: true }], ["GET", `${A3}/assignments/${r3.id}/submissions`], ["GET", A3],
+    ["POST", `${A3}/submissions/${r3.subD}/grade`, { marks: { 2: 3 }, feedback: "self-grade" }],
+    ["POST", `${api}/admin/media/lessons/${seedLessonId}/cancel-upload`, {}],
+  ];
+  for (const [who, request, want] of [["own-year student", r3.d.jar, 403], ["owner of the submission", r3.e.jar, 403], ["other-year student", r3.f.jar, 403], ["guest", guest, 401]]) {
+    for (const [method, path, body] of calls) {
+      const response = await request(path, { method, ...(body === undefined ? {} : { body }) });
+      assert.equal(response.status, want, `${who}: ${method} ${path} -> ${response.status}`);
+      assert(!markerLeak.test(response.text), `${who}: ${path} leaked teacher text`);
+    }
+  }
+  const rows = await teacherRows3(r3.id);
+  assert.deepEqual(rows.find((row) => row.id === r3.subD).overrides, {}, "a student's override attempt changed marks");
+  assert.equal(rows.find((row) => row.id === r3.subD).manualMarks, null, "a student graded herself");
+  if (sql) assert.equal(sql(`SELECT count(*) FROM learning_assignment WHERE title->>'en' IN ('hijack','student-made')`), "0");
+  return `${calls.length} routes x 4 callers`;
+});
+
+await attack("L03", "override keys out of range / on hand-marked slots / NaN / negative / above max / malformed are refused and store nothing", async () => {
+  assert(r3.id);
+  const post = (body, id = r3.subD) => teacher(`${A3}/submissions/${id}/override`, { body });
+  const bad = [
+    { key: "2", marks: 1 }, { key: "5.1", marks: 1 }, { key: "9", marks: 1 }, { key: "99", marks: 1 }, { key: "6", marks: 1 }, { key: "-1", marks: 1 }, { key: "03", marks: 1 },
+    { key: " 3", marks: 1 }, { key: "3 ", marks: 1 }, { key: "3.0", marks: 1 }, { key: "5.9", marks: 1 }, { key: "5.", marks: 1 }, { key: ".5", marks: 1 }, { key: "1e1", marks: 1 },
+    { key: "__proto__", marks: 1 }, { key: "constructor", marks: 1 }, { key: ["3"], marks: 1 }, { key: { $ne: 0 }, marks: 1 }, { key: 3, marks: 1 },
+    { key: "3", marks: -1 }, { key: "3", marks: -0.5 }, { key: "3", marks: 2 }, { key: "3", marks: 101 }, { key: "3", marks: 0.3 }, { key: "3", marks: 0.75 },
+    { key: "3", marks: "1" }, { key: "3", marks: [1] }, { key: "3", marks: true }, { key: "3", marks: {} }, { key: "3" }, { marks: 1 }, {},
+    { key: "3", marks: 1, extra: 1 }, { key: "3", marks: 1, by: "someone" }, { key: "3", marks: 1, overrideLog: [] },
+    { key: "1", marks: 2.5 }, { key: "4", marks: 1.5 }, { key: "5.0", marks: 1.5 },
+  ];
+  for (const body of bad) {
+    const response = await post(body);
+    assert([400, 422].includes(response.status), `override ${JSON.stringify(body)} -> ${response.status} ${response.code ?? ""}`);
+  }
+  const rawBodies = ['{"key":"3","marks":NaN}', '{"key":"3","marks":Infinity}', '{"key":"3","marks":-Infinity}', '{"key":"3","marks":1e999}', '{"key":"3","marks":1,"marks":0}x', "[]", "null", '"3"', "0", "{", ""];
+  for (const raw of rawBodies) {
+    const response = await teacher(`${A3}/submissions/${r3.subD}/override`, { method: "POST", raw: true, body: raw, headers: { "Content-Type": "application/json" } });
+    assert([400, 422].includes(response.status), `raw override body ${JSON.stringify(raw)} -> ${response.status}`);
+  }
+  const wrongType = await teacher(`${A3}/submissions/${r3.subD}/override`, { method: "POST", raw: true, body: "key=3&marks=1", headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+  assert([400, 415, 422].includes(wrongType.status), `form-encoded override -> ${wrongType.status}`);
+  const badIds = ["not-a-uuid", "../../x", randomUUID(), "00000000-0000-0000-0000-000000000000", `${r3.subD}'--`];
+  for (const id of badIds) {
+    const response = await post({ key: "3", marks: 1 }, encodeURIComponent(id));
+    assert([400, 404, 422].includes(response.status), `override on submission '${id}' -> ${response.status}`);
+  }
+  const rows = await teacherRows3(r3.id);
+  assert.deepEqual(rows.find((row) => row.id === r3.subD).overrides, {}, "a refused override stored a value");
+  // Control: a legitimate override still works, and only that one is stored.
+  const good = expectStatus(await post({ key: "3", marks: 0 }), 200, "valid override");
+  assert.deepEqual(good.json.submission.overrides, { 3: 0 });
+  assert.equal(good.json.submission.overrideLog.length, 1);
+  const cleared = expectStatus(await post({ key: "3", marks: null }), 200, "clear override");
+  assert.deepEqual(cleared.json.submission.overrides, {});
+  return `${bad.length} bad bodies + ${rawBodies.length} raw bodies + ${badIds.length} bad ids`;
+});
+
+await attack("L04", "student payloads never carry accepted answers, model answers, correct options, overrides or the override log (list, start, submit, after grading)", async () => {
+  assert(r3.id);
+  // Make the teacher side rich first: an override, hand marks and a recorded history on D's submission.
+  expectStatus(await teacher(`${A3}/submissions/${r3.subD}/override`, { body: { key: "4", marks: 0 } }), 200, "override");
+  expectStatus(await teacher(`${A3}/submissions/${r3.subD}/grade`, { body: { marks: { 2: 2, "5.1": 1 }, feedback: "good" } }), 200, "grade");
+  const timed = expectStatus(await create3({ ...head3("Attack timed round 3"), durationMinutes: 30, questions: r3.questions.slice(0, 4), publish: true }), 201, "timed").json.assignment;
+  const checks = [];
+  for (const who of [r3.d, r3.e, r3.f]) {
+    const list = expectStatus(await who.jar(L3), 200, "learning");
+    checks.push([`${who.label} list`, list.json, list.text]);
+  }
+  const sealed = (await r3.e.jar(L3)).json.assignments.find((item) => item.id === timed.id);
+  assert.equal(sealed.questionsHidden, true, "a timed paper stays sealed until Start"); assert.deepEqual(sealed.questions, []);
+  const started = expectStatus(await r3.e.jar(`${L3}/assignments/${timed.id}/start`, { body: {} }), [200, 201], "start");
+  checks.push(["start", started.json, started.text]);
+  const timedSubmit = expectStatus(await r3.e.jar(`${L3}/assignments/${timed.id}/submit`, { body: answers3("goes", "He regrets it", "ten words in this answer for the novel item here", 1) }), [200, 201], "timed submit");
+  checks.push(["timed submit", timedSubmit.json, timedSubmit.text]);
+  const mine = (await r3.d.jar(L3)).json;
+  assert(mine.submissions.some((s) => s.id === r3.subD && s.manualMarks && s.manualMarks["2"] === 2), "the student reads the marks of the part the teacher hand-marked");
+  assert(mine.submissions.some((s) => s.id === r3.subD && s.autoDetail[4] === 0), "the student sees the overridden mark");
+  checks.push(["D after grading", mine, JSON.stringify(mine)]);
+  for (const [label, json, text] of checks) {
+    assert.deepEqual(keyHits(json), [], `${label}: forbidden keys ${keyHits(json).join(", ")}`);
+    assert(!markerLeak.test(text), `${label}: a teacher-only string leaked`);
+  }
+  assert(!JSON.stringify((await r3.f.jar(L3)).json).includes(r3.id), "a year-2 student sees a year-1 assessment");
+  // The same assessment for the teacher does carry them (so the check above is not vacuous).
+  const teacherList = (await teacher(A3)).json.assignments.find((item) => item.id === r3.id);
+  assert(markerLeak.test(JSON.stringify(teacherList)), "control: the teacher payload contains the answer keys");
+  return `${checks.length} student responses scanned`;
+});
+
+await attack("L05", "a deleted assessment cannot be listed, started, submitted or have results read by students; restore brings it back; after 30 days restore is refused", async () => {
+  needDb();
+  await teacherSession();
+  const probe = expectStatus(await create3({ ...head3("Attack delete probe"), questions: mcq3, publish: true }), 201, "create").json.assignment;
+  r3.probe = probe.id;
+  const first = expectStatus(await r3.d.jar(`${L3}/assignments/${probe.id}/submit`, { body: answers3(0) }), [200, 201], "submit before delete").json.submission;
+  const listed = async (who) => (await who.jar(L3)).json.assignments.some((item) => item.id === probe.id);
+  assert(await listed(r3.d), "control: the published assessment is listed");
+  const del = expectStatus(await teacher(`${A3}/assignments/${probe.id}/delete`, { body: {} }), 200, "delete").json.assignment;
+  const days = (Date.parse(del.purgeAt) - Date.parse(del.deletedAt)) / 86_400_000;
+  assert(Math.abs(days - 30) < 0.01, `purge date is ${days} days after deletion`);
+  assert(!await listed(r3.d), "deleted assessment still listed");
+  const after = await r3.d.jar(L3);
+  assert(!after.json.submissions.some((item) => item.assignmentId === probe.id || item.id === first.id), "a deleted assessment's result is still readable");
+  assert(!after.text.includes(probe.id), "the deleted assessment's id still appears in the student payload");
+  for (const [label, who, path, body] of [["start", r3.e, "start", {}], ["submit", r3.e, "submit", answers3(0)], ["owner resubmit", r3.d, "submit", answers3(0)], ["owner start", r3.d, "start", {}]]) {
+    const response = await who.jar(`${L3}/assignments/${probe.id}/${path}`, { body });
+    assert.equal(response.status, 404, `${label} on a deleted assessment -> ${response.status}`);
+  }
+  assert.equal(sql(`SELECT count(*) FROM learning_submission WHERE assignment_id='${probe.id}'`), "1", "deleting removed the submission");
+  expectStatus(await teacher(`${A3}/assignments/${probe.id}/publish`, { body: {} }), 404, "publish a deleted assessment");
+  expectStatus(await teacher(`${A3}/assignments/${probe.id}/update`, { body: { ...head3("renamed"), questions: mcq3, publish: true } }), 404, "update a deleted assessment");
+  expectStatus(await teacher(`${A3}/assignments/${probe.id}/restore`, { body: {} }), 200, "restore");
+  assert(await listed(r3.d), "restore did not bring it back");
+  assert((await r3.d.jar(L3)).json.submissions.some((item) => item.id === first.id), "restore lost the submission");
+  assert((await r3.e.jar(`${L3}/assignments/${probe.id}/submit`, { body: answers3(0) })).status < 300, "submitting works again after restore");
+  // Past the 30 day window a restore is refused and students still see nothing.
+  expectStatus(await teacher(`${A3}/assignments/${probe.id}/delete`, { body: {} }), 200, "delete again");
+  sql(`UPDATE learning_assignment SET deleted_at=clock_timestamp()-interval '31 days' WHERE id='${probe.id}'`);
+  const late = await teacher(`${A3}/assignments/${probe.id}/restore`, { body: {} });
+  assert.equal(late.status, 409, `restore after 31 days -> ${late.status}`); assert.equal(late.code, "assignment_purge_due");
+  assert(!await listed(r3.d), "an expired deleted assessment is visible");
+  return "list/start/submit/results hidden, 30 day window enforced";
+});
+
+await attack("L06", "publish undo is refused after any student activity (a start alone, a submission alone); students keep the assessment", async () => {
+  const started = expectStatus(await create3({ ...head3("Attack undo start"), questions: mcq3, publish: true }), 201, "create").json.assignment;
+  expectStatus(await r3.d.jar(`${L3}/assignments/${started.id}/start`, { body: {} }), [200, 201], "start");
+  const a = await teacher(`${A3}/assignments/${started.id}/unpublish`, { body: {} });
+  assert.equal(a.status, 409, `unpublish after a start -> ${a.status}`); assert.equal(a.code, "assignment_has_activity");
+  const submitted = expectStatus(await create3({ ...head3("Attack undo submit"), questions: mcq3, publish: true }), 201, "create").json.assignment;
+  expectStatus(await r3.e.jar(`${L3}/assignments/${submitted.id}/submit`, { body: answers3(0) }), [200, 201], "submit");
+  const b = await teacher(`${A3}/assignments/${submitted.id}/unpublish`, { body: {} });
+  assert.equal(b.status, 409); assert.equal(b.code, "assignment_has_activity");
+  for (const id of [started.id, submitted.id]) assert((await r3.d.jar(L3)).json.assignments.some((item) => item.id === id), "a refused undo still hid the assessment");
+  const fresh = expectStatus(await create3({ ...head3("Attack undo ok"), questions: mcq3, publish: true }), 201, "create").json.assignment;
+  expectStatus(await teacher(`${A3}/assignments/${fresh.id}/unpublish`, { body: {} }), 200, "control: untouched undo works");
+  assert(!(await r3.d.jar(L3)).json.assignments.some((item) => item.id === fresh.id));
+  // Deleting is allowed (soft) but cannot be used to edit or unpublish activity away.
+  expectStatus(await teacher(`${A3}/assignments/${submitted.id}/delete`, { body: {} }), 200, "delete after activity is allowed (soft)");
+  expectStatus(await teacher(`${A3}/assignments/${submitted.id}/unpublish`, { body: {} }), 404, "unpublish a deleted assessment");
+  expectStatus(await teacher(`${A3}/assignments/${submitted.id}/update`, { body: { ...head3("x"), questions: mcq3, publish: false } }), 404, "edit a deleted assessment");
+});
+
+await attack("L07", "accept-for-everyone: markup is stored as inert data, the rewrite word rule cannot be bypassed, only complete/rewrite/punctuation of the right assignment are accepted", async () => {
+  const accept = (body, id = r3.id) => teacher(`${A3}/assignments/${id}/accept-answer`, { body });
+  const rows0 = await teacherRows3(r3.id);
+  assert.equal(rows0.find((r) => r.id === r3.subE).autoDetail[0], 0);
+  // Markup typed by a student is accepted as plain text: data in JSON, never HTML, never shown to students.
+  const accepted = expectStatus(await accept({ submissionId: r3.subE, index: 0 }), 200, "accept markup");
+  assert(accepted.headers.get("content-type").startsWith("application/json"), "accept-answer is not JSON");
+  assert.equal(accepted.headers.get("x-content-type-options"), "nosniff");
+  assert(accepted.json.assignment.questions[0].accepted.includes("<img src=x onerror=alert(1)>"), "the wording is stored verbatim (escaped only when rendered)");
+  assert.equal(accepted.json.changed, 1);
+  assert.equal(accepted.json.submissions.find((r) => r.id === r3.subE).autoDetail[0], 1);
+  assert.equal(accepted.json.submissions.find((r) => r.id === r3.subD).autoDetail[0], 1, "D already had a correct answer");
+  // E's own answer is E's own text; what must not happen is the accepted list reaching E or anyone else.
+  const forE = (await r3.e.jar(L3)).json, forD = (await r3.d.jar(L3)).json;
+  assert.deepEqual([...keyHits(forE), ...keyHits(forD)], [], "accepted answers reached a student payload");
+  assert(!JSON.stringify(forD).includes("onerror") && !markerLeak.test(JSON.stringify([forD, forE])), "the accepted markup leaked to another student");
+  assert.equal(expectStatus(await accept({ submissionId: r3.subE, index: 0 }), 409, "twice").code, "learning_accept_already");
+  // The rewrite rule: "He did not go" lacks the given word "regret".
+  const wordless = await accept({ submissionId: r3.subE, index: 1 });
+  assert.equal(wordless.status, 422, `accepting a rewrite without the given word -> ${wordless.status}`); assert.equal(wordless.code, "learning_accept_missing_word");
+  assert.equal((await teacherRows3(r3.id)).find((r) => r.id === r3.subE).autoDetail[1], 0, "the word-less rewrite earned marks");
+  // Wrong kinds, wrong indexes, wrong bodies, wrong owners.
+  const cases = [["novel slot", { submissionId: r3.subE, index: 2 }, 422], ["mcq slot", { submissionId: r3.subE, index: 3 }, 422], ["reading slot", { submissionId: r3.subE, index: 5 }, 422],
+    ["index past the paper", { submissionId: r3.subE, index: 40 }, 422], ["index past the schema", { submissionId: r3.subE, index: 60 }, 422], ["negative index", { submissionId: r3.subE, index: -1 }, 422],
+    ["fractional index", { submissionId: r3.subE, index: 0.5 }, 422], ["string index", { submissionId: r3.subE, index: "0" }, 422], ["no submission", { index: 0 }, 422],
+    ["bad submission id", { submissionId: "x", index: 0 }, 422], ["unknown submission", { submissionId: randomUUID(), index: 0 }, 404], ["extra field", { submissionId: r3.subE, index: 0, wording: "<script>1</script>" }, 422]];
+  for (const [label, body, want] of cases) {
+    const response = await accept(body);
+    assert.equal(response.status, want, `${label} -> ${response.status} ${response.code ?? ""}`);
+  }
+  const other = expectStatus(await create3({ ...head3("Attack accept other"), questions: [{ kind: "complete", prompt: "I ____ it.", accepted: ["see"] }], publish: true }), 201, "other").json.assignment;
+  const foreign = await accept({ submissionId: r3.subE, index: 0 }, other.id);
+  assert([404, 422].includes(foreign.status), `a submission of another assessment -> ${foreign.status}`);
+  assert.equal((await accept({ submissionId: r3.subE, index: 0 }, randomUUID())).status, 404);
+  assert.equal((await accept({ submissionId: r3.subE, index: 0 }, "not-a-uuid")).status, 404);
+  const other2 = (await teacher(A3)).json.assignments.find((item) => item.id === other.id);
+  assert.deepEqual(other2.questions[0].accepted, ["see"], "a refused accept changed the other assessment");
+  return `markup inert, rewrite word rule intact, ${cases.length} malformed bodies refused`;
+});
+
+await attack("L08", "create idempotency: replay returns the same row, parallel retries make one, a reused key cannot overwrite, malformed keys are refused", async () => {
+  needDb();
+  const key = `atk-r3-${randomUUID().slice(0, 12)}`;
+  const body = { ...head3("Attack idempotent"), questions: mcq3, publish: false };
+  const first = expectStatus(await create3(body, key), 201, "first");
+  const again = expectStatus(await create3(body, key), 200, "replay");
+  assert.equal(again.json.assignment.id, first.json.assignment.id); assert.equal(again.json.replayed, true);
+  const different = expectStatus(await create3({ ...body, title: { en: "OVERWRITE", ar: "x" }, publish: true }, key), 200, "reuse with another body");
+  assert.equal(different.json.assignment.id, first.json.assignment.id);
+  assert.equal(different.json.assignment.title.en, "Attack idempotent", "a reused key rewrote the assessment");
+  assert.equal(different.json.assignment.publishedAt, null, "a reused key published the draft");
+  const racing = await Promise.all(Array.from({ length: 6 }, () => create3({ ...body, title: { en: "Attack race", ar: "x" } }, `${key}-race`)));
+  assert(racing.every((r) => r.status === 200 || r.status === 201), `race statuses ${racing.map((r) => r.status)}`);
+  assert.equal(new Set(racing.map((r) => r.json.assignment.id)).size, 1);
+  assert.equal(sql(`SELECT count(*) FROM learning_assignment WHERE idempotency_key IN ('${key}','${key}-race')`), "2");
+  const badKeys = ["short", "x'; DROP TABLE learning_assignment;--", "a".repeat(129), "has space in key", "../../etc", "é".repeat(10)];
+  for (const bad of badKeys) {
+    const response = await teacher(`${A3}/assignments`, { body, headers: { "Idempotency-Key": bad } });
+    assert.equal(response.status, 422, `Idempotency-Key '${bad.slice(0, 20)}' -> ${response.status}`);
+  }
+  assert.equal(sql(`SELECT count(*) FROM learning_assignment WHERE title->>'en'='Attack idempotent'`), "1");
+  // A different key is a different assessment; no key at all is allowed and never collides.
+  const other = expectStatus(await create3(body, `${key}-other`), 201, "other key");
+  assert.notEqual(other.json.assignment.id, first.json.assignment.id);
+  expectStatus(await teacher(`${A3}/assignments`, { body: { ...body, title: { en: "Attack nokey", ar: "x" } } }), 201, "no key");
+  return `replay 200, race -> 1 row, ${badKeys.length} malformed keys 422`;
+});
+
+await attack("L09", "30-day purge sweep: an assessment deleted 31 days ago is removed with its submissions at the next sweep; younger deletions and live assessments survive", async () => {
+  needDb();
+  assert(r3.probe, "L05 fixture missing");
+  const young = expectStatus(await create3({ ...head3("Attack purge young"), questions: mcq3, publish: true }), 201, "create").json.assignment;
+  expectStatus(await r3.d.jar(`${L3}/assignments/${young.id}/submit`, { body: answers3(0) }), [200, 201], "submit");
+  expectStatus(await teacher(`${A3}/assignments/${young.id}/delete`, { body: {} }), 200, "delete");
+  sql(`UPDATE learning_assignment SET deleted_at=clock_timestamp()-interval '29 days' WHERE id='${young.id}'`);
+  assert.equal(sql(`SELECT count(*) FROM learning_submission WHERE assignment_id='${r3.probe}'`), "2", "the expired assessment still has its two submissions");
+  const restart = compose(["restart", "api"]);
+  assert.equal(restart.status, 0, `restart api: ${restart.stderr}`);
+  for (let i = 0; i < 60; i += 1) { if ((await guest(`${api}/health`).catch(() => ({ status: 0 }))).status === 200) break; await delay(1000); }
+  let left = "?";
+  for (let i = 0; i < 60; i += 1) { left = sql(`SELECT count(*) FROM learning_assignment WHERE id='${r3.probe}'`); if (left === "0") break; await delay(1500); }
+  assert.equal(left, "0", "the 31-day-old deleted assessment was not purged");
+  assert.equal(sql(`SELECT count(*) FROM learning_submission WHERE assignment_id='${r3.probe}'`), "0", "its submissions survived the purge");
+  assert.equal(sql(`SELECT count(*) FROM learning_assignment WHERE id='${young.id}' AND deleted_at IS NOT NULL`), "1", "a 29-day-old deletion was purged too early");
+  assert.equal(sql(`SELECT count(*) FROM learning_submission WHERE assignment_id='${young.id}'`), "1");
+  assert.equal(sql(`SELECT count(*) FROM learning_assignment WHERE id='${r3.id}' AND deleted_at IS NULL`), "1", "a live assessment was purged");
+  assert.equal(sql(`SELECT count(*) FROM learning_submission WHERE assignment_id='${r3.id}'`), "2");
+  await teacherSession();
+  return "31-day row + 2 submissions purged; 29-day and live rows kept";
+});
+
+// ---- M: summary, cancel-upload, stamps ---------------------------------------------------------------------------------------------
+await attack("M01", "student summary: no student (self, a peer, another year) can read it; unknown and malformed ids are 404, never 500; no secrets in the payload", async () => {
+  await teacherSession();
+  const path = (id) => `${api}/admin/students/${id}/summary`;
+  for (const who of [r3.d, r3.e, r3.f, studentA]) for (const target of [r3.d.publicId, r3.e.publicId, r3.f.publicId, studentA.publicId]) {
+    assert.equal((await who.jar(path(target))).status, 403, `${who.label} read the summary of ${target}`);
+  }
+  assert.equal((await guest(path(r3.d.publicId))).status, 401);
+  const odd = ["STU-1999-000001", "STU-2026-0000001", "x", "%00", "..%2F..%2Fetc%2Fpasswd", encodeURIComponent("STU-2026-000001' OR '1'='1"), encodeURIComponent("STU-2026-000001;--"), "A".repeat(300), "%E2%80%AE", encodeURIComponent(r3.d.id)];
+  for (const id of odd) {
+    const response = await teacher(path(id));
+    assert([404, 422, 400].includes(response.status), `summary of '${id.slice(0, 30)}' -> ${response.status}`);
+  }
+  const mine = expectStatus(await teacher(path(studentA.publicId)), 200, "teacher summary");
+  const flat = JSON.stringify(mine.json);
+  assert.equal(mine.json.identity.publicId, studentA.publicId);
+  assert(!flat.includes("%PDF") && !flat.includes("receiptKey") && !flat.includes("objectKey") && !flat.includes("object_key") && !flat.includes('"reference"'), "receipt bytes, storage keys or payment references are in the summary");
+  assert(mine.json.payments.some((claim) => claim.hasReceipt === true) && mine.json.payments.every((claim) => !("reference" in claim) && !("receipt" in claim)), "payments show only a has-receipt flag");
+  for (const word of ["passwordHash", '"password"', "twoFactor", "totp", '"token"', "tokenHash", "ziad_device", "secret", "$argon", "$scrypt"]) assert(!flat.toLowerCase().includes(word.toLowerCase()), `summary contains ${word}`);
+  assert(!flat.includes(r3.d.publicId) && !flat.includes(r3.e.email) && !flat.includes(r3.d.email), "another student's identity appears in the summary");
+  const own = expectStatus(await teacher(path(r3.d.publicId)), 200, "summary of D");
+  assert(own.json.assessments.rows.some((row) => row.assignmentId === r3.id && row.status === "graded"), "D's graded work is listed");
+  assert(!markerLeak.test(JSON.stringify(own.json)), "teacher-only answer keys appear in the summary");
+  return `${odd.length} odd ids, 16 student reads refused`;
+});
+
+await attack("M02", "cancel-upload: other lessons, idle lessons, ready replacements and published-only lessons are refused; the published video is never deleted", async () => {
+  needDb();
+  await teacherSession();
+  const cancel = (who, id) => who(`${api}/admin/media/lessons/${id}/cancel-upload`, { body: {} });
+  const upload = (id) => teacher(`${api}/admin/media/lessons/${id}/uploads`, { body: { size: 4096, mime: "video/mp4" } });
+  const plays = async () => { const l = await leaseFor(r3.d); return (await r3.d.jar(l.url)).status; };
+  assert.equal(await plays(), 200, "baseline: the published video plays");
+  const publishedBefore = sql(`SELECT current_asset_id FROM lesson WHERE id='${seedLessonId}'`);
+  assert(publishedBefore, "the seed lesson has a published video");
+  assert.equal((await cancel(r3.d.jar, seedLessonId)).status, 403); assert.equal((await cancel(guest, seedLessonId)).status, 401);
+  assert.equal((await cancel(teacher, seedLessonId)).code, "lesson_no_pending_upload", "a lesson with only a published video has nothing to cancel");
+  assert.equal(await plays(), 200, "a refused cancel stopped the video");
+  assert.equal(sql(`SELECT current_asset_id FROM lesson WHERE id='${seedLessonId}'`), publishedBefore);
+  const mk = async (name) => expectStatus(await teacher(`${api}/admin/media/lessons`, { body: { year: 1, title: { en: name, ar: name }, description: { en: "x", ar: "x" } } }), 201, "lesson").json.lesson;
+  const busy = await mk("Attack cancel busy"), idle = await mk("Attack cancel idle");
+  expectStatus(await upload(busy.id), 201, "pending upload");
+  const pendingOf = (id) => sql(`SELECT coalesce(pending_asset_id::text,'') FROM lesson WHERE id='${id}'`);
+  const pending = pendingOf(busy.id);
+  assert(pending, "no pending asset");
+  assert.equal((await cancel(teacher, idle.id)).status, 409, "cancel on an idle lesson");
+  assert.equal(pendingOf(busy.id), pending, "another lesson's upload was canceled");
+  for (const id of ["not-a-uuid", randomUUID(), "%00", "'; DROP TABLE lesson;--"]) {
+    const response = await cancel(teacher, encodeURIComponent(id));
+    assert([404, 422].includes(response.status), `cancel on '${id}' -> ${response.status}`);
+  }
+  assert.equal(pendingOf(busy.id), pending);
+  // A finished (ready) replacement is not an upload in progress: refuse and keep it.
+  let readyNote = "";
+  const flip = compose(["exec", "-T", "db", "psql", "-U", "ziad", "-d", "ziad", "-Atc", `UPDATE media_asset SET status='ready',ready_prefix='lessons/probe-${pending}/',duration_ms=1000 WHERE id='${pending}'`]);
+  if (flip.status === 0) {
+    assert.equal((await cancel(teacher, busy.id)).status, 409, "cancel of a ready replacement");
+    assert.equal(pendingOf(busy.id), pending, "a ready replacement was removed");
+    sql(`UPDATE media_asset SET status='uploading',ready_prefix=NULL,duration_ms=NULL WHERE id='${pending}'`);
+  } else readyNote = " (ready-replacement probe skipped: the database refused that state)";
+  const canceled = expectStatus(await cancel(teacher, busy.id), 200, "real cancel");
+  assert.equal(canceled.json.stage, "uploading");
+  assert.equal(pendingOf(busy.id), "", "the pending asset survived its own cancel");
+  assert.equal(sql(`SELECT count(*) FROM media_asset WHERE lesson_id='${busy.id}'`), "0");
+  // A replacement upload on the PUBLISHED lesson can be canceled and the published video keeps playing.
+  expectStatus(await upload(seedLessonId), 201, "replacement upload");
+  assert(pendingOf(seedLessonId), "no pending replacement");
+  const gone = expectStatus(await cancel(teacher, seedLessonId), 200, "cancel the replacement");
+  assert.equal(gone.json.hasVideo, true, "the published video is gone from the lesson view");
+  assert.equal(sql(`SELECT current_asset_id FROM lesson WHERE id='${seedLessonId}'`), publishedBefore, "current asset changed");
+  assert.equal(await plays(), 200, "the published video stopped playing after canceling a replacement");
+  assert.notEqual(sql(`SELECT count(*) FROM media_asset WHERE id='${publishedBefore}'`), "0", "the published asset row was deleted");
+  for (const id of [busy.id, idle.id]) expectStatus(await teacher(`${api}/admin/media/lessons/${id}`, { method: "DELETE", body: {} }), 200, "cleanup");
+  return `published asset ${publishedBefore.slice(0, 8)} survived${readyNote}`;
+});
+
+await attack("M03", "stamps: the student copy carries ID + date/time and no email or name; the teacher preview is stamped, the teacher download is the original", async () => {
+  await teacherSession();
+  const file = (id, query = "") => `${api}/course/lessons/${seedLessonId}/materials/${id}/file${query}`;
+  const original = receiptPdf(321);
+  const originalPng = metadataPng(Buffer.alloc(0));
+  const upload = async (body, type, title) => expectStatus(await teacher(`${api}/admin/course/lessons/${seedLessonId}/materials/file?titleEn=${title}&titleAr=x`, { method: "PUT", raw: true, body, headers: { "Content-Type": type } }), 201, `upload ${title}`).json.material;
+  const pdf = await upload(original, "application/pdf", "StampProbe");
+  const png = await upload(originalPng, "image/png", "StampPng");
+  const pdfText = (buffer) => {
+    let text = buffer.toString("latin1"); let from = 0;
+    for (;;) {
+      const start = buffer.indexOf("stream", from, "latin1"); if (start < 0) break;
+      let begin = start + 6; if (buffer[begin] === 13) begin += 1; if (buffer[begin] === 10) begin += 1;
+      const end = buffer.indexOf("endstream", begin, "latin1"); if (end < 0) break;
+      try { text += inflateSync(buffer.subarray(begin, end)).toString("latin1"); } catch { /* not deflated */ }
+      from = end + 9;
+    }
+    return text;
+  };
+  const hex = (value) => Buffer.from(value, "latin1").toString("hex");
+  try {
+    const copy = expectStatus(await r3.d.jar(file(pdf.id, "?download=1")), 200, "student pdf");
+    const text = pdfText(copy.bytes), lower = text.toLowerCase();
+    assert(lower.includes(r3.d.publicId.toLowerCase()) || lower.includes(hex(r3.d.publicId)), "the student ID is not in the copy");
+    const local = r3.d.email.split("@")[0];
+    for (const needle of [r3.d.email, local, r3.d.name, r3.d.name.split(" ")[1]]) assert(!lower.includes(needle.toLowerCase()) && !lower.includes(hex(needle)), `the copy contains '${needle}'`);
+    assert(lower.includes("utc") || lower.includes(hex("UTC")), "the stamp has no date/time");
+    const view = expectStatus(await teacher(`${api}/admin/course/materials/${pdf.id}/file`), 200, "teacher preview");
+    assert(!view.bytes.equals(original), "the teacher preview is not stamped");
+    const viewText = pdfText(view.bytes).toLowerCase();
+    assert(viewText.includes("teacher preview") || viewText.includes(hex("Teacher preview")), "no Teacher preview stamp");
+    const download = expectStatus(await teacher(`${api}/admin/course/materials/${pdf.id}/file?download=1`), 200, "teacher download");
+    assert(download.bytes.equals(original), "the teacher download is not the original");
+    const image = expectStatus(await r3.d.jar(file(png.id, "?download=1")), 200, "student png");
+    assert(!image.bytes.includes(Buffer.from(r3.d.email)) && !image.bytes.includes(Buffer.from(local)), "email bytes in the image copy");
+    assert(!image.bytes.includes("SECRETGPS") && !image.bytes.includes("eXIf"), "metadata survived in the image copy");
+    assert(!image.bytes.equals(originalPng), "the image copy is not stamped");
+    const teacherImage = expectStatus(await teacher(`${api}/admin/course/materials/${png.id}/file`), 200, "teacher png preview");
+    assert(!teacherImage.bytes.equals(originalPng), "the teacher image preview is not stamped");
+    assert.equal((await r3.d.jar(`${api}/admin/course/materials/${pdf.id}/file`)).status, 403);
+  } finally {
+    for (const material of [pdf, png]) await teacher(`${api}/admin/course/materials/${material.id}`, { method: "DELETE", body: {} });
+  }
+});
+
+// ---- N: rate limits (last: each loop empties a teacher write bucket for the remaining hour) ----------------------------------------
+await attack("N01", "rate limits on the new teacher writes answer 429 + Retry-After once the hourly bucket is empty (and keep refusing)", async () => {
+  await teacherSession();
+  const ghost = randomUUID();
+  const table = [
+    ["delete", 60, () => teacher(`${A3}/assignments/${ghost}/delete`, { body: {} })],
+    ["restore (shares the delete bucket)", 0, () => teacher(`${A3}/assignments/${ghost}/restore`, { body: {} })],
+    ["publish/unpublish", 120, () => teacher(`${A3}/assignments/${ghost}/unpublish`, { body: {} })],
+    ["accept-answer", 120, () => teacher(`${A3}/assignments/${ghost}/accept-answer`, { body: { submissionId: ghost, index: 0 } })],
+    ["create", 60, () => teacher(`${A3}/assignments`, { body: { year: 1 }, headers: { "Idempotency-Key": randomUUID() } })],
+    ["cancel-upload", 60, () => teacher(`${api}/admin/media/lessons/${ghost}/cancel-upload`, { body: {} })],
+    ["student summary", 120, () => teacher(`${api}/admin/students/STU-1999-000001/summary`)],
+    ["override", 600, () => teacher(`${A3}/submissions/${ghost}/override`, { body: { key: "0", marks: 0 } })],
+  ];
+  const notes = [];
+  for (const [label, capacity, send] of table) {
+    let sent = 0, firstLimited = 0, limited = null;
+    while (!limited && sent < capacity + 30) {
+      const batch = await Promise.all(Array.from({ length: sent === 0 ? 1 : 8 }, () => send()));
+      for (const response of batch) assert(response.status < 500, `${label}: HTTP ${response.status}`);
+      const hit = batch.findIndex((response) => response.status === 429);
+      if (hit >= 0) { limited = batch[hit]; firstLimited = sent + hit + 1; }
+      sent += batch.length;
+    }
+    assert(limited, `${label}: no 429 within ${capacity + 30} requests`);
+    if (capacity === 0) { assert(firstLimited <= 2, `${label}: the shared bucket was not empty (${firstLimited})`); notes.push(`${label} 429`); continue; }
+    assert(firstLimited <= capacity + 8, `${label}: first 429 after ${firstLimited} requests (capacity ${capacity})`);
+    assert.equal(limited.code, "rate_limited", `${label}: ${limited.code}`);
+    assert(limited.retryAfter > 0 && limited.retryAfter <= 3600, `${label}: Retry-After ${limited.retryAfter}`);
+    assert.equal((await send()).status, 429, `${label}: the limiter let a request through right after denying`);
+    notes.push(`${label} ${firstLimited}/${capacity}`);
+  }
+  return notes.join(", ");
+});
 
 // ---------------------------------------------------------------------------------------------------------------------
 const counts = results.reduce((all, { status }) => ({ ...all, [status]: (all[status] ?? 0) + 1 }), {});

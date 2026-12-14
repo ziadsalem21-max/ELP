@@ -315,13 +315,13 @@ export async function studentMaterialFile(
 ) {
   const { publicId } = await studentLessonAccess(userId, lessonId);
   const material = await storedMaterial(lessonId, materialId);
-  const version = `${material.updatedAt.toISOString()}|${material.objectKey}|${publicId}|${email}`;
-  return sendFile(material, request, { ...options, stamp: stampText(publicId, email), cache: { userId, version } });
+  const version = `${material.updatedAt.toISOString()}|${material.objectKey}|${publicId}`;
+  return sendFile(material, request, { ...options, stamp: stampText(publicId), cache: { userId, version } });
 }
 
 export async function teacherMaterialFile(
   materialId: string, request: Request, options: { download: boolean; viewer: boolean; stamped: boolean },
 ) {
   const material = await storedMaterial(null, materialId);
-  return sendFile(material, request, { download: options.download, viewer: options.viewer, stamp: options.stamped ? teacherStampText() : null });
+  return sendFile(material, request, { download: options.download, viewer: options.viewer, stamp: options.download && !options.stamped ? null : teacherStampText() });
 }
