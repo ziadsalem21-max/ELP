@@ -2,6 +2,8 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import {
   acceptAnswerForAll, acceptInput, deleteAssignment, overrideInput, overrideSubmission, restoreAssignment, unpublishAssignment,
+  assignmentUpdateInput, audienceInput, createRetake, getAudience, getStudentReview, releaseInput, releaseResults, removeAcceptedAnswer,
+  retakeInput, searchPickerStudents, settingsInput, unacceptInput, updateAssignmentSettings, updateAudience,
   announcementInput, assignmentInput, changeTicketStatus, createAnnouncement, createAssignment, createTicket,
   getAssignmentSubmissions, getStudentLearning, getTeacherLearning, getTicket, gradeInput, gradeSubmission, startAssignment, updateAssignment,
   listTickets, messageInput, newTicketInput, publishAnnouncement, publishAssignment, replyTicket,
@@ -38,6 +40,10 @@ export function studentLearningRoutes(authorize: Authorize, parse: ParseBody) {
     const input = await parse(c, submissionInput);
     return c.json({ submission: await submitAssignment(c.get("actorId"), id, input) });
   });
+  /** The review of one's own submission. 403 until the teacher's rules open it; limited-access items answer 404 to outsiders. */
+  routes.get("/submissions/:id/review", async (c) => c.json(
+    await getStudentReview(c.get("actorId"), routeId(c, "submission_not_found")),
+  ));
   routes.post("/assignments/:id/start", async (c) => c.json(
     await startAssignment(c.get("actorId"), routeId(c, "assignment_not_found")),
   ));
@@ -71,8 +77,40 @@ export function teacherLearningRoutes(authorize: Authorize, parse: ParseBody) {
   routes.post("/assignments/:id/update", async (c) => {
     await limit(c, { key: "learning-update", ...perHour(240), subject: c.get("actorId") });
     const id = routeId(c, "assignment_not_found");
-    const input = await parse(c, assignmentInput);
+    const input = await parse(c, assignmentUpdateInput);
     return c.json({ assignment: await updateAssignment(c.get("actorId"), id, input) });
+  });
+  routes.post("/assignments/:id/settings", async (c) => {
+    await limit(c, { key: "learning-settings", ...perHour(240), subject: c.get("actorId") });
+    const id = routeId(c, "assignment_not_found");
+    return c.json({ assignment: await updateAssignmentSettings(c.get("actorId"), id, await parse(c, settingsInput)) });
+  });
+  routes.get("/assignments/:id/audience", async (c) => c.json({ audience: await getAudience(routeId(c, "assignment_not_found")) }));
+  routes.post("/assignments/:id/audience", async (c) => {
+    await limit(c, { key: "learning-audience", ...perHour(240), subject: c.get("actorId") });
+    const id = routeId(c, "assignment_not_found");
+    return c.json(await updateAudience(c.get("actorId"), id, await parse(c, audienceInput)));
+  });
+  routes.post("/assignments/:id/retake", async (c) => {
+    await limit(c, { key: "learning-retake", ...perHour(30), subject: c.get("actorId") });
+    const id = routeId(c, "assignment_not_found");
+    return c.json({ assignment: await createRetake(c.get("actorId"), id, await parse(c, retakeInput)) }, 201);
+  });
+  routes.post("/assignments/:id/release", async (c) => {
+    await limit(c, { key: "learning-release", ...perHour(300), subject: c.get("actorId") });
+    const id = routeId(c, "assignment_not_found");
+    return c.json(await releaseResults(c.get("actorId"), id, await parse(c, releaseInput)));
+  });
+  routes.post("/assignments/:id/unaccept-answer", async (c) => {
+    await limit(c, { key: "learning-accept", ...perHour(120), subject: c.get("actorId") });
+    const id = routeId(c, "assignment_not_found");
+    return c.json(await removeAcceptedAnswer(c.get("actorId"), id, await parse(c, unacceptInput)));
+  });
+  routes.get("/students", async (c) => {
+    const query = z.object({ year: z.coerce.number().int().min(1).max(3).optional(), q: z.string().trim().max(60).default("") })
+      .safeParse({ year: c.req.query("year") || undefined, q: c.req.query("q") ?? "" });
+    if (!query.success) throw new DomainError(422, "invalid_input");
+    return c.json({ students: await searchPickerStudents(query.data.year ?? null, query.data.q) });
   });
   routes.post("/assignments/:id/publish", async (c) => {
     await limit(c, { key: "learning-publish", ...perHour(120), subject: c.get("actorId") });

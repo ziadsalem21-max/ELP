@@ -81,7 +81,7 @@ const inflight = new Map<string, Promise<Buffer>>();
 let cacheReady: Promise<unknown> | null = null;
 
 /** Bump when the stamp's look or content changes, so copies cached with the old design are never served. */
-export const stampDesign = "balanced-v3";
+export const stampDesign = "balanced-v4";
 const safePart = (value: string) => value.replace(/[^A-Za-z0-9-]/g, "");
 export type StampCacheKey = { userId: string; materialId: string; version: string; variant: "viewer" | "full" };
 const cacheName = (k: StampCacheKey) => `${safePart(k.userId)}_${safePart(k.materialId)}_${createHash("sha256").update(`${stampDesign}|${k.version}`).digest("hex").slice(0, 16)}_${k.variant}.bin`;
@@ -264,20 +264,42 @@ export async function inspectImage(bytes: Uint8Array, declared: ImageType) {
   }
 }
 
+/** Pictures smaller than this on the long side are enlarged (with a high-quality kernel, no AI) before the stamp is drawn. */
+export const enlargeToEdge = 2000;
+/** Enlarging never takes a picture past this many pixels, so the copy and its cache file stay a sensible size. */
+export const enlargeMaxPixels = 4_000_000;
+/** A tiny icon is not blown up more than this many times. */
+export const enlargeMaxScale = 8;
+
+/** The size the stamped copy is drawn at: enlarged when small, reduced to maxEdge (viewer copy) when large, else untouched. */
+export function stampedSize(sourceWidth: number, sourceHeight: number, maxEdge?: number) {
+  const long = Math.max(sourceWidth, sourceHeight);
+  let scale = 1;
+  if (long < enlargeToEdge) {
+    const wanted = Math.min(enlargeMaxScale, enlargeToEdge / long, Math.sqrt(enlargeMaxPixels / (sourceWidth * sourceHeight)));
+    if (wanted >= 1.05) scale = wanted; // below ~5 % the resample would only soften the picture
+  } else if (maxEdge) {
+    scale = Math.min(1, maxEdge / long);
+  }
+  return { scale, width: Math.max(1, Math.round(sourceWidth * scale)), height: Math.max(1, Math.round(sourceHeight * scale)) };
+}
+
 export async function stampImage(bytes: Uint8Array, type: ImageType, text: string, maxEdge?: number) {
   const meta = await sharp(bytes, { limitInputPixels: maxImagePixels }).metadata();
   const sideways = (meta.orientation ?? 1) >= 5;
   const sourceWidth = (sideways ? meta.height : meta.width) ?? 0;
   const sourceHeight = (sideways ? meta.width : meta.height) ?? 0;
   if (!sourceWidth || !sourceHeight) throw new DomainError(422, "invalid_material_file");
-  const scale = maxEdge ? Math.min(1, maxEdge / Math.max(sourceWidth, sourceHeight)) : 1;
-  const width = Math.max(1, Math.round(sourceWidth * scale));
-  const height = Math.max(1, Math.round(sourceHeight * scale));
+  const { scale, width, height } = stampedSize(sourceWidth, sourceHeight, maxEdge);
   let pipeline = sharp(bytes, { limitInputPixels: maxImagePixels }).rotate();
-  if (scale < 1) pipeline = pipeline.resize(width, height, { fit: "fill" });
+  // Resize first and stamp second: the overlay is drawn at the final pixel size, so its letters are crisp, not enlarged.
+  if (scale !== 1) pipeline = pipeline.resize(width, height, { fit: "fill", kernel: sharp.kernel.lanczos3 });
   pipeline = pipeline.composite([{ input: overlay(width, height, text), top: 0, left: 0 }]);
   // Re-encoding drops EXIF (GPS, device) so the copy carries nothing but the picture and the stamp.
-  if (type === "image/jpeg") return pipeline.jpeg({ quality: 88 }).toBuffer();
-  if (type === "image/webp") return pipeline.webp({ quality: 88 }).toBuffer();
-  return pipeline.png({ compressionLevel: 6 }).toBuffer();
+  // Photos: high-quality lossy. An enlarged copy keeps full chroma resolution (4:4:4) so the stamp's coloured edge stays
+  // clean; a picture already large enough uses the usual 4:2:0 at quality 90 (mozjpeg), which keeps the file small.
+  // PNG sources (screenshots, graphics) stay lossless PNG.
+  if (type === "image/jpeg") return pipeline.jpeg(scale > 1 ? { quality: 92, chromaSubsampling: "4:4:4", mozjpeg: true } : { quality: 90, mozjpeg: true }).toBuffer();
+  if (type === "image/webp") return pipeline.webp({ quality: scale > 1 ? 92 : 90, smartSubsample: true }).toBuffer();
+  return pipeline.png({ compressionLevel: 9, adaptiveFiltering: true }).toBuffer();
 }

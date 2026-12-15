@@ -111,6 +111,8 @@ async function provisionStudent(origin, mailOrigin, student) {
   const credentials = { email: student.email, password: student.password };
   const signIn = await request("sign-in/email", credentials);
   if (signIn.ok) return;
+  // The account exists, is verified and already has its two browsers: the device limit is doing its job.
+  if (signIn.status === 403 && (await signIn.clone().json().catch(() => null))?.error?.code === "device_limit") return;
   const list = async () => {
     const listing = await fetch(`${mailOrigin}/api/v1/messages`, { signal: AbortSignal.timeout(5000) });
     if (!listing.ok) throw new Error("Could not read the local inbox.");
@@ -239,8 +241,8 @@ async function main() {
     launchCompose(["up", "-d", "--no-deps", "--wait", "db", "storage", "api", "media-worker"]);
     const ledger = launchCompose(["exec", "-T", "db", "psql", "-U", "ziad", "-d", "ziad", "-Atc",
       "SELECT count(*) FROM payment_approval"], true);
-    // Monthly claim + walk-in, plus the yearly claim and yearly walk-in added on 19 Nov 2026, plus the three walk-in students of the round 3 assessments block.
-    if (ledger !== "7") throw new Error("Expected seven persisted approvals after restart.");
+    // Monthly claim + walk-in, plus the yearly claim and yearly walk-in added on 19 Nov 2026, plus the three walk-in students of the round 3 assessments block, plus the two walk-in students (one per year) of the round 4 block.
+    if (ledger !== "9") throw new Error("Expected nine persisted approvals after restart.");
     const audit = launchCompose(["exec", "-T", "db", "psql", "-U", "ziad", "-d", "ziad", "-Atc",
       "SELECT count(*) FROM access_audit"], true);
     if (audit !== "7") throw new Error("Expected seven access audit entries after restart.");

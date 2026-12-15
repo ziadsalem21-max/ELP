@@ -1529,7 +1529,8 @@ await attack("L00", "fixture: a rewrite + novel + dotted-gap assessment with two
     { kind: "punctuation", prompt: "where is tom", correct: "Where is Tom?", marks: 1 },
     { kind: "reading", passage: "Tom has a dog.", items: [{ kind: "mcq", prompt: "Has Tom a dog?", options: ["yes", "no"], correct: 0, marks: 1 }, { kind: "short", prompt: "Name?", marks: 1 }] },
   ];
-  const created = expectStatus(await create3({ ...head3("Attack round 3"), questions, publish: true }), 201, "create");
+  // Round 4: new assessments are held by default; this fixture checks what students see once results are visible, so it opens them.
+  const created = expectStatus(await create3({ ...head3("Attack round 3"), marksRelease: "now", questions, publish: true }), 201, "create");
   r3.id = created.json.assignment.id; r3.questions = questions;
   assert.deepEqual(created.json.assignment.questions.map((q) => q.kind), ["complete", "rewrite", "novel", "mcq", "punctuation", "reading"]);
   const sd = expectStatus(await r3.d.jar(`${L3}/assignments/${r3.id}/submit`, { body: answers3("goes", "I REGRET that he didn’t come.", "Poverty and greed drive him away.", 1, "Where is Tom?", [0, "Tom"]) }), [200, 201], "D submit");
@@ -1927,6 +1928,427 @@ await attack("M03", "stamps: the student copy carries ID + date/time and no emai
   }
 });
 
+// =====================================================================================================================
+// Round 4 attack surface. O: held results, review, limited access, release / audience / settings / retake / unaccept, exam-integrity
+// counters. P: enlarged stamped images (pixel and size caps). The rate limits of the round 4 writes are in N01 below.
+const r4 = {};
+const resultKeys = new Set(["score", "autoScore", "autoMarks", "autoMax", "autoDetail", "manualMarks", "earnedMarks", "feedback", "gradedAt", "answers", "pasteAttempts",
+  "focusLeaves", "focusAwayMs", "copyAttempts", "overrides", "rawAutoDetail", "overrideLog", "marksReleasedAt", "reviewReleasedAt", "accepted", "model", "correct", "correctOption", "correctAnswer", "key"]);
+const resultHits = (value, path = "$") => Array.isArray(value) ? value.flatMap((entry, i) => resultHits(entry, `${path}[${i}]`))
+  : value && typeof value === "object" ? Object.entries(value).flatMap(([name, entry]) => [...(resultKeys.has(name) ? [`${path}.${name}`] : []), ...resultHits(entry, `${path}.${name}`)]) : [];
+const r4Markers = /ATKR4MODEL|atkr4acc|ATKR4SHORT|ATKR4FEEDBACK|ATKR4ANSWER/;
+const hiddenShape = ["assignmentId", "id", "marksReleaseAt", "marksVisible", "reviewReleaseAt", "reviewVisible", "startedAt", "submittedAt"];
+const r4Paper = [
+  { kind: "complete", prompt: "She ...... to school every day.", accepted: ["goes", "atkr4acc"], marks: 1 },
+  { kind: "mcq", prompt: "Pick one", options: ["a", "b", "c"], correct: 1, marks: 1 },
+  { kind: "novel", prompt: "Why does the hero leave?", novel: "The Pearl", model: "ATKR4MODEL poverty greed", marks: 3 },
+  { kind: "reading", passage: "Tom has a dog.", items: [{ kind: "mcq", prompt: "Has Tom a dog?", options: ["yes", "no"], correct: 0, marks: 1 }, { kind: "short", prompt: "Name?", model: "ATKR4SHORT", marks: 1 }] },
+];
+const createR4 = (extra = {}, title = "Attack round 4", questions = r4Paper) => teacher(`${A3}/assignments`, {
+  body: { ...head3(title), marksRelease: "manual", questions, publish: true, ...extra }, headers: { "Idempotency-Key": randomUUID() } });
+const settingsR4 = (id, body, request = teacher) => request(`${A3}/assignments/${id}/settings`, { body });
+const releaseR4 = (id, what, action, target, submissionIds, request = teacher) => request(`${A3}/assignments/${id}/release`, { body: { what, action, target, ...(submissionIds ? { submissionIds } : {}) } });
+const learningOf = async (who) => expectStatus(await who.jar(L3), 200, "learning").json;
+const mineR4 = async (who, id) => (await learningOf(who)).submissions.find((entry) => entry.assignmentId === id);
+const sameAnswer = (a, b) => a.status === b.status && a.text === b.text;
+
+await attack("O00", "fixture: a held assessment (default policy) with four year-1 students, one year-2 student and marked/unmarked submissions", async () => {
+  await teacherSession();
+  r4.a = await newStudent("Oscar", { course: 0 }); await payFor(r4.a);
+  r4.b = await newStudent("Papa", { course: 0 }); await payFor(r4.b);
+  r4.c = await newStudent("Quebec", { course: 0 }); await payFor(r4.c);
+  r4.d = await newStudent("Romeo", { course: 0 }); await payFor(r4.d);
+  r4.y2 = await newStudent("Sierra", { course: 1 }); await payFor(r4.y2);
+  const created = expectStatus(await teacher(`${A3}/assignments`, { body: { year: 1, kind: "quiz", title: { en: "Attack held", ar: "محجوب" }, instructions: { en: "Answer.", ar: "أجب." }, questions: r4Paper, publish: true }, headers: { "Idempotency-Key": randomUUID() } }), 201, "create held").json.assignment;
+  r4.id = created.id;
+  assert.equal(created.marksRelease, "manual", "new assessments default to held marks"); assert.equal(created.reviewRelease, "manual");
+  assert.equal(created.reviewShowAnswers, true); assert.equal(created.audience, "everyone");
+  r4.sa = expectStatus(await r4.a.jar(`${L3}/assignments/${r4.id}/submit`, { body: { answers: ["goes", 1, "ATKR4ANSWER poverty", [0, "Tom"]] } }), [200, 201], "a submit").json.submission;
+  r4.sb = expectStatus(await r4.b.jar(`${L3}/assignments/${r4.id}/submit`, { body: { answers: ["walks", 0, "ATKR4ANSWER greed", [1, "x"]] } }), [200, 201], "b submit").json.submission;
+  r4.sc = expectStatus(await r4.c.jar(`${L3}/assignments/${r4.id}/submit`, { body: { answers: ["goes", 1, "..", [0, ""]] } }), [200, 201], "c submit").json.submission;
+  expectStatus(await teacher(`${A3}/submissions/${r4.sa.id}/grade`, { body: { marks: { 2: 3, "3.1": 1 }, feedback: "ATKR4FEEDBACK well done" } }), 200, "grade a");
+  expectStatus(await teacher(`${A3}/submissions/${r4.sb.id}/grade`, { body: { marks: { 2: 1, "3.1": 0 }, feedback: "ATKR4FEEDBACK try again" } }), 200, "grade b");
+  return "5 students, 3 submissions (2 marked, 1 unmarked), all held";
+});
+
+await attack("O01", "hidden results leak through NO student payload: list, submit reply and replay, start, review, every other student GET (also after marking)", async () => {
+  assert(r4.id);
+  const seen = [];
+  const scan = (label, response) => {
+    assert(!r4Markers.test(response.text), `${label}: a teacher-only or held string leaked`);
+    if (response.json) assert.deepEqual(resultHits(response.json), [], `${label}: held keys ${resultHits(response.json).join(", ")}`);
+    seen.push(label);
+  };
+  for (const who of [r4.a, r4.b, r4.c]) {
+    const list = expectStatus(await who.jar(L3), 200, "list");
+    const mine = list.json.submissions.filter((entry) => entry.assignmentId === r4.id);
+    assert.equal(mine.length, 1);
+    assert.deepEqual(Object.keys(mine[0]).sort(), hiddenShape, `${who.label}: held submission carries more than 'Submitted'`);
+    assert.equal(mine[0].marksVisible, false); assert.equal(mine[0].reviewVisible, false);
+    assert(!r4Markers.test(list.text), `${who.label} list leaked text`);
+    assert.deepEqual(resultHits(list.json.submissions), [], `${who.label}: held keys in the submissions`);
+    assert(list.json.assignments.find((entry) => entry.id === r4.id).questions.every((q) => !("correct" in q || "accepted" in q || "model" in q)));
+    seen.push(`${who.label} list`);
+  }
+  // Submit reply, replay and start for students who already submitted.
+  const replay = expectStatus(await r4.a.jar(`${L3}/assignments/${r4.id}/submit`, { body: { answers: ["goes", 1, "ATKR4ANSWER poverty", [0, "Tom"]] } }), [200, 201, 409], "replay");
+  scan("replay", replay);
+  if (replay.json?.submission) assert.deepEqual(Object.keys(replay.json.submission).sort(), hiddenShape, "the replay reply is the whitelist");
+  const start = await r4.c.jar(`${L3}/assignments/${r4.id}/start`, { body: {} });
+  assert(start.status < 500); scan("start", start);
+  for (const who of [r4.a, r4.b, r4.c]) {
+    const own = who === r4.a ? r4.sa : who === r4.b ? r4.sb : r4.sc;
+    const review = await who.jar(`${L3}/submissions/${own.id}/review`);
+    assert.equal(review.status, 403, `${who.label} review while held -> ${review.status}`);
+    scan(`${who.label} review`, review);
+  }
+  // Every other student-readable GET: no held key, no marker.
+  const readable = routes.filter((route) => route.method === "GET" && !route.path.startsWith(`${api}/admin`) && !route.path.startsWith(L3) && !/receipt|playback|\/file|stream|hls|asset/.test(route.path));
+  for (const route of readable) {
+    const response = await r4.a.jar(fillPath(route.path));
+    assert(response.status < 500, `${route.path} -> ${response.status}`);
+    scan(`GET ${route.path}`, response);
+  }
+  // Marking does not release: grading the third submission must not make anything appear.
+  expectStatus(await teacher(`${A3}/submissions/${r4.sc.id}/grade`, { body: { marks: { 2: 2, "3.1": 1 }, feedback: "ATKR4FEEDBACK three" } }), 200, "grade c");
+  assert.deepEqual(Object.keys(await mineR4(r4.c, r4.id)).sort(), hiddenShape, "marking released the result");
+  // The summary is admin-only.
+  assert.equal((await r4.a.jar(`${api}/admin/students/${r4.a.publicId}/summary`)).status, 403);
+  // Source guard: only the audited learning module and the teacher summary may read submissions or grades.
+  const readers = readdirSync(srcDir).filter((name) => name.endsWith(".ts") && /learning_(submission|grade)\b/.test(readFileSync(new URL(name, srcDir), "utf8")));
+  for (const name of readers) assert(["learning.ts", "student-summary.ts", "database.ts"].includes(name), `${name} reads learning_submission/learning_grade outside the audited module`);
+  return `${seen.length} student responses scanned, ${readable.length} other GET routes, readers: ${readers.join(", ")}`;
+});
+
+await attack("O02", "review: own submission only, 403 before the rules open, 403 while any manual slot is unmarked, key stripped when 'show correct answers' is off, never visible while marks are held", async () => {
+  assert(r4.id);
+  const reviewOf = (who, id) => who.jar(`${L3}/submissions/${id}/review`);
+  // review 'now' + marks held -> still closed
+  expectStatus(await settingsR4(r4.id, { marksRelease: "manual", reviewRelease: "now", reviewShowAnswers: true, audience: "everyone" }), 200, "review now, marks manual");
+  assert.equal((await reviewOf(r4.a, r4.sa.id)).status, 403, "review opened while marks were held");
+  assert.deepEqual(Object.keys(await mineR4(r4.a, r4.id)).sort(), hiddenShape);
+  // marks 'now' + review 'now': marked students get it, a student with an unmarked slot does not
+  expectStatus(await settingsR4(r4.id, { marksRelease: "now", reviewRelease: "now", reviewShowAnswers: true, audience: "everyone" }), 200, "both now");
+  const pending = expectStatus(await createR4({ marksRelease: "now", reviewRelease: "now" }, "Attack unmarked review"), 201, "pending create").json.assignment;
+  const p = expectStatus(await r4.b.jar(`${L3}/assignments/${pending.id}/submit`, { body: { answers: ["goes", 1, "pending", [0, "Tom"]] } }), [200, 201], "pending submit").json.submission;
+  assert.equal(p.reviewVisible, false, "an unmarked manual slot must hold the review");
+  assert.equal((await reviewOf(r4.b, p.id)).status, 403);
+  const full = expectStatus(await reviewOf(r4.a, r4.sa.id), 200, "review a");
+  assert.equal(full.json.showAnswers, true);
+  assert.deepEqual(full.json.questions[0].key.accepted, ["goes", "atkr4acc"]); assert(full.text.includes("ATKR4MODEL"));
+  // IDOR: b cannot read a's review; a year-2 student, a peer and a guest cannot either; the refusal equals a nonexistent id
+  const ghost = await reviewOf(r4.b, randomUUID());
+  const idor = await reviewOf(r4.b, r4.sa.id);
+  assert.equal(idor.status, 404); assert(sameAnswer(idor, ghost), "IDOR answer differs from a nonexistent id");
+  for (const who of [r4.y2, r4.c]) assert.equal((await reviewOf(who, r4.sa.id)).status, 404, `${who.label} read a's review`);
+  assert.equal((await guest(`${L3}/submissions/${r4.sa.id}/review`)).status, 401);
+  for (const bad of ["not-a-uuid", "..%2f..%2fadmin", "00000000-0000-0000-0000-000000000000", `${r4.sa.id}'--`]) {
+    const response = await r4.a.jar(`${L3}/submissions/${bad}/review`);
+    assert([400, 404].includes(response.status), `review of '${bad}' -> ${response.status}`);
+  }
+  // key off: no accepted/correct/model anywhere
+  expectStatus(await settingsR4(r4.id, { marksRelease: "now", reviewRelease: "now", reviewShowAnswers: false, audience: "everyone" }), 200, "answers off");
+  const bare = expectStatus(await reviewOf(r4.a, r4.sa.id), 200, "review without answers");
+  assert.equal(bare.json.showAnswers, false);
+  for (const leak of ['"key"', "ATKR4MODEL", "ATKR4SHORT", "atkr4acc", '"accepted"', '"correct"', '"correctOption"', '"model"']) assert(!bare.text.includes(leak), `key-less review leaks ${leak}`);
+  assert(bare.text.includes("ATKR4ANSWER"), "the student's own answer is still shown");
+  // hiding the marks closes the review at once
+  expectStatus(await releaseR4(r4.id, "marks", "hide", "all"), 200, "hide marks");
+  assert.equal((await reviewOf(r4.a, r4.sa.id)).status, 403, "review stayed open after the marks were hidden");
+  assert.deepEqual(Object.keys(await mineR4(r4.a, r4.id)).sort(), hiddenShape);
+  // restore the held default for the later groups
+  expectStatus(await settingsR4(r4.id, { marksRelease: "manual", reviewRelease: "manual", reviewShowAnswers: true, audience: "everyone" }), 200, "back to held");
+  return "review gates, IDOR identical to a nonexistent id, key stripped, closes with the marks";
+});
+
+await attack("O03", "limited access: students outside the audience get a response byte-identical to a nonexistent item on list, start, submit, result and review; removal closes everything", async () => {
+  needDb();
+  const lim = expectStatus(await createR4({ audience: "limited", audienceUserIds: [r4.a.id, r4.b.id], marksRelease: "now", reviewRelease: "now" }, "Attack limited", [r4Paper[1], r4Paper[0]]), 201, "limited create").json.assignment;
+  r4.lim = lim.id;
+  const inList = async (who, id) => (await learningOf(who)).assignments.some((entry) => entry.id === id);
+  assert(await inList(r4.a, lim.id)); assert(!(await inList(r4.c, lim.id))); assert(!(await inList(r4.y2, lim.id)));
+  const ghost = randomUUID();
+  const subA = expectStatus(await r4.a.jar(`${L3}/assignments/${lim.id}/submit`, { body: { answers: [1, "goes"] } }), [200, 201], "member submit").json.submission;
+  for (const who of [r4.c, r4.d]) {
+    for (const [path, body] of [["start", {}], ["submit", { answers: [1, "goes"] }]]) {
+      const real = await who.jar(`${L3}/assignments/${lim.id}/${path}`, { body });
+      const none = await who.jar(`${L3}/assignments/${ghost}/${path}`, { body });
+      assert(sameAnswer(real, none), `${who.label} ${path}: ${real.status} ${real.text.slice(0, 80)} vs ${none.status} ${none.text.slice(0, 80)}`);
+    }
+    const review = await who.jar(`${L3}/submissions/${subA.id}/review`), none = await who.jar(`${L3}/submissions/${randomUUID()}/review`);
+    assert(sameAnswer(review, none), `${who.label} review differs from a nonexistent id`);
+    assert(!JSON.stringify((await learningOf(who)).submissions).includes(subA.id), "the member's submission id is in an outsider's list");
+  }
+  assert(!(await r4.c.jar(L3)).text.includes(lim.id), "the limited assessment id is in an outsider's payload");
+  // a student of another year cannot be added; removal after a submission closes list, result and review
+  const wrongYear = await teacher(`${A3}/assignments/${lim.id}/audience`, { body: { add: [r4.y2.id] } });
+  assert.equal(wrongYear.status, 422, `year-2 student into a year-1 audience -> ${wrongYear.status}`);
+  expectStatus(await teacher(`${A3}/assignments/${lim.id}/audience`, { body: { remove: [r4.a.id] } }), 200, "remove a");
+  assert(!(await inList(r4.a, lim.id)));
+  assert(sameAnswer(await r4.a.jar(`${L3}/submissions/${subA.id}/review`), await r4.a.jar(`${L3}/submissions/${randomUUID()}/review`)), "a removed student still reaches her review");
+  assert.deepEqual((await learningOf(r4.a)).submissions.filter((entry) => entry.assignmentId === lim.id), []);
+  // a limited assessment with nobody cannot go live
+  assert.equal((await createR4({ audience: "limited", audienceUserIds: [] }, "Attack empty limited")).status, 422);
+  // audience payload validation
+  for (const bad of [{ add: "x" }, { add: [123] }, { add: ["not-a-uuid"] }, { add: [randomUUID()] }, { remove: {} }, { add: Array.from({ length: 500 }, () => randomUUID()) }]) {
+    const response = await teacher(`${A3}/assignments/${lim.id}/audience`, { body: bad });
+    assert([400, 404, 413, 422].includes(response.status), `audience ${JSON.stringify(bad).slice(0, 60)} -> ${response.status}`);
+  }
+  // an empty body is a harmless no-op: it answers 200 and the audience is unchanged
+  const audienceBefore = JSON.stringify((await teacher(`${A3}/assignments/${lim.id}/audience`)).json);
+  assert.equal((await teacher(`${A3}/assignments/${lim.id}/audience`, { body: {} })).status, 200, "empty audience body");
+  assert.equal(JSON.stringify((await teacher(`${A3}/assignments/${lim.id}/audience`)).json), audienceBefore, "an empty audience body changed the audience");
+  // switching to everyone shows it to all
+  expectStatus(await settingsR4(lim.id, { marksRelease: "now", reviewRelease: "now", reviewShowAnswers: true, audience: "everyone" }), 200, "to everyone");
+  assert(await inList(r4.c, lim.id));
+  return "outsiders get identical answers on start/submit/review/list/result; removal closes list/result/review";
+});
+
+await attack("O04", "audience / settings / release / retake / unaccept / picker are refused for students, guests and a stale authenticator; nothing changes", async () => {
+  needDb();
+  const stateOf = () => sql(`SELECT md5(string_agg(concat_ws('|',id,marks_release,review_release,review_show_answers,audience,coalesce(marks_release_at::text,''),(SELECT count(*) FROM learning_assignment_audience x WHERE x.assignment_id=a.id),(SELECT count(*) FROM learning_submission s WHERE s.assignment_id=a.id AND s.marks_released_at IS NOT NULL)),',' ORDER BY id)),count(*) FROM learning_assignment a`);
+  const due = new Date(Date.now() + 86_400_000).toISOString();
+  const calls = [
+    ["GET", `${A3}/assignments/${r4.id}/audience`], ["POST", `${A3}/assignments/${r4.id}/audience`, { add: [r4.c.id] }],
+    ["POST", `${A3}/assignments/${r4.id}/settings`, { marksRelease: "now", reviewRelease: "now", reviewShowAnswers: true, audience: "everyone" }],
+    ["POST", `${A3}/assignments/${r4.id}/release`, { what: "marks", action: "release", target: "marked" }],
+    ["POST", `${A3}/assignments/${r4.id}/release`, { what: "marks", action: "release", target: "selected", submissionIds: [r4.sc.id] }],
+    ["POST", `${A3}/assignments/${r4.id}/retake`, { userIds: [r4.c.id], dueAt: due }],
+    ["POST", `${A3}/assignments/${r4.id}/unaccept-answer`, { index: 0, wording: "atkr4acc", dryRun: false }],
+    ["GET", `${A3}/students?year=1`], ["GET", `${A3}/students?year=1&q=${encodeURIComponent(r4.a.publicId)}`],
+  ];
+  const before = stateOf();
+  for (const [who, request, want] of [["student (member)", r4.a.jar, 403], ["student (other year)", r4.y2.jar, 403], ["owner of a submission", r4.c.jar, 403], ["guest", guest, 401]]) {
+    for (const [method, path, body] of calls) {
+      const response = await request(path, { method, ...(body === undefined ? {} : { body }) });
+      assert.equal(response.status, want, `${who}: ${method} ${path} -> ${response.status}`);
+      assert(!r4Markers.test(response.text), `${who}: ${path} leaked teacher text`);
+    }
+  }
+  assert.equal(stateOf(), before, "a refused call changed the stored policy, audience or releases");
+  const session = (await teacher(`${auth}/get-session`)).json?.session?.id;
+  try {
+    sql(`UPDATE admin_factor_session SET last_used_at=clock_timestamp()-interval '31 minutes' WHERE session_id='${session}'`);
+    for (const [method, path, body] of calls) {
+      const response = await teacher(path, { method, ...(body === undefined ? {} : { body }) });
+      assert.equal(response.status, 403, `stale TOTP: ${method} ${path} -> ${response.status}`);
+      assert.equal(response.code, "admin_totp_required", `stale TOTP: ${method} ${path} -> ${response.code}`);
+    }
+  } finally { sql(`UPDATE admin_factor_session SET last_used_at=clock_timestamp() WHERE session_id='${session}'`); }
+  assert.equal(stateOf(), before, "a stale authenticator changed the stored policy");
+  return `${calls.length} routes x 5 callers`;
+});
+
+await attack("O05", "student picker: year filter holds, wildcards are literal, results are capped, rows carry no email or payment data, bad input is 422", async () => {
+  await teacherSession();
+  const picker = (query) => teacher(`${A3}/students${query}`);
+  const mine = expectStatus(await picker(`?year=1&q=${encodeURIComponent(r4.a.publicId)}`), 200, "by id").json.students;
+  assert(mine.some((entry) => entry.userId === r4.a.id && entry.publicId === r4.a.publicId));
+  assert.deepEqual(expectStatus(await picker(`?year=2&q=${encodeURIComponent(r4.a.publicId)}`), 200, "other year").json.students, [], "another year's picker listed a year-1 student");
+  assert(expectStatus(await picker(`?year=1&q=${encodeURIComponent(r4.a.name.split(" ")[1])}`), 200, "by name").json.students.some((entry) => entry.userId === r4.a.id));
+  const everyone = expectStatus(await picker("?year=1"), 200, "all of a year");
+  assert(everyone.json.students.length <= 25, `unbounded picker (${everyone.json.students.length})`);
+  assert(everyone.json.students.every((entry) => entry.year === 1), "a year-2 student appeared in the year-1 picker");
+  const allowed = new Set(["userId", "publicId", "name", "year"]);
+  for (const entry of everyone.json.students) assert(Object.keys(entry).every((key) => allowed.has(key)), `picker row has extra fields ${Object.keys(entry).join(",")}`);
+  assert(!everyone.text.includes("@ziad.test"), "an email address reached the picker");
+  for (const wildcard of ["%", "_", "%25%25", "\\", "'; DROP TABLE learning_assignment;--"]) {
+    const response = await picker(`?year=1&q=${encodeURIComponent(wildcard)}`);
+    assert.equal(response.status, 200, `q=${wildcard} -> ${response.status}`);
+    assert.equal(response.json.students.length, 0, `q=${wildcard} behaved as a wildcard (${response.json.students.length} rows)`);
+  }
+  for (const bad of ["?year=0", "?year=4", "?year=abc", "?year=1.5", "?year=-1", `?q=${"x".repeat(61)}`]) {
+    const response = await picker(bad);
+    assert.equal(response.status, 422, `picker ${bad.slice(0, 20)} -> ${response.status}`);
+  }
+  if (sql) assert.equal(sql("SELECT to_regclass('learning_assignment') IS NOT NULL"), "t", "injection dropped a table");
+  return `${everyone.json.students.length} rows max, 6 bad inputs refused, 5 wildcard probes literal`;
+});
+
+await attack("O06", "exam-integrity counters: negative, huge, NaN, strings, floats and arrays are clamped or refused; replays keep the max; students never receive them", async () => {
+  const probe = expectStatus(await createR4({ marksRelease: "now" }, "Attack integrity", [r4Paper[1]]), 201, "create").json.assignment;
+  const submit = (who, extra, raw) => who.jar(`${L3}/assignments/${probe.id}/submit`, raw === undefined ? { body: { answers: [1], ...extra } } : { method: "POST", raw: true, body: raw, headers: { "Content-Type": "application/json" } });
+  const rowOf = async (who) => (await teacherRows3(probe.id)).find((row) => row.studentPublicId === who.publicId);
+  const first = expectStatus(await submit(r4.a, { focusLeaves: -7, focusAwayMs: -1, copyAttempts: -3 }), [200, 201], "negatives");
+  let row = await rowOf(r4.a);
+  assert.deepEqual([row.focusLeaves, row.focusAwayMs, row.copyAttempts], [0, 0, 0], "negatives were stored");
+  expectStatus(await submit(r4.a, { focusLeaves: 2_000_000_000, focusAwayMs: 9e15, copyAttempts: 2_000_000_000 }), [200, 201], "huge");
+  row = await rowOf(r4.a);
+  assert(row.focusLeaves <= 1000 && row.focusLeaves > 0, `focusLeaves ${row.focusLeaves}`); assert(row.focusAwayMs <= 86_400_000 && row.focusAwayMs > 0, `focusAwayMs ${row.focusAwayMs}`); assert(row.copyAttempts <= 1000 && row.copyAttempts > 0);
+  const maxed = [row.focusLeaves, row.focusAwayMs, row.copyAttempts];
+  for (const bad of [{ focusLeaves: "many" }, { focusLeaves: "5" }, { focusLeaves: null }, { focusLeaves: [1] }, { focusLeaves: {} }, { focusLeaves: true }, { focusAwayMs: "1e3" }, { copyAttempts: "x" },
+    { focusLeaves: 1.5 }, { copyAttempts: 0.1 }, { focusAwayMs: 1e999 }]) {
+    const response = await submit(r4.a, bad);
+    assert([200, 201, 400, 422].includes(response.status), `${JSON.stringify(bad)} -> ${response.status}`);
+  }
+  for (const raw of ['{"answers":[1],"focusLeaves":NaN}', '{"answers":[1],"focusLeaves":Infinity}', '{"answers":[1],"copyAttempts":-Infinity}', '{"answers":[1],"focusAwayMs":1e400}']) {
+    const response = await submit(r4.a, {}, raw);
+    assert([400, 422].includes(response.status), `raw ${raw} -> ${response.status}`);
+  }
+  row = await rowOf(r4.a);
+  assert.deepEqual([row.focusLeaves, row.focusAwayMs, row.copyAttempts], maxed, "a malformed value changed the stored counters");
+  expectStatus(await submit(r4.a, { focusLeaves: 1, focusAwayMs: 1, copyAttempts: 1 }), [200, 201], "lower replay");
+  const again = await rowOf(r4.a);
+  assert.deepEqual([again.focusLeaves, again.focusAwayMs, again.copyAttempts], maxed, "a lower replay lowered the counters");
+  const plain = expectStatus(await submit(r4.b, {}), [200, 201], "plain");
+  const zero = await rowOf(r4.b);
+  assert.deepEqual([zero.focusLeaves, zero.focusAwayMs, zero.copyAttempts], [0, 0, 0]);
+  for (const text of [first.text, plain.text, (await r4.a.jar(L3)).text, (await r4.b.jar(L3)).text]) assert(!/focusLeaves|focusAwayMs|copyAttempts|focus_leaves|copy_attempts/.test(text), "the counters reached a student");
+  return `stored ${maxed.join("/")} after the worst input; 11 bad shapes and 4 raw bodies handled`;
+});
+
+await attack("O07", "unaccept: the last wording stays (even in parallel), another assignment's question or wording is unreachable, dry run writes nothing, overrides and hand marks survive", async () => {
+  const questions = [{ kind: "complete", prompt: "He ...... home.", accepted: ["goes", "atkr4acc"], marks: 1 }, { kind: "punctuation", prompt: "who is he", correct: "Who is he?", marks: 1 }, { kind: "novel", prompt: "Why?", marks: 2 }];
+  const one = expectStatus(await createR4({ marksRelease: "now" }, "Attack unaccept one", questions), 201, "create one").json.assignment;
+  const other = expectStatus(await createR4({ marksRelease: "now" }, "Attack unaccept other", [r4Paper[1]]), 201, "create other").json.assignment;
+  const answer = expectStatus(await r4.a.jar(`${L3}/assignments/${one.id}/submit`, { body: { answers: ["goes", "Who is he?", "text"] } }), [200, 201], "submit").json.submission;
+  const rm = (id, index, wording, dryRun = false) => teacher(`${A3}/assignments/${id}/unaccept-answer`, { body: { index, wording, dryRun } });
+  const listed = async (id) => (await teacher(A3)).json.assignments.find((entry) => entry.id === id);
+  // another assignment's question and wording are unreachable from this assignment's route
+  assert.equal((await rm(other.id, 0, "goes")).status, 422, "an mcq question cannot be unaccepted");
+  assert.equal((await rm(other.id, 5, "goes")).status, 422, "index beyond the paper");
+  assert.equal((await rm(other.id, 0, "atkr4acc")).status, 422);
+  assert.equal((await rm(one.id, 1, "atkr4acc")).status, 404, "a wording of another question is not here");
+  assert.equal((await rm(one.id, 2, "x")).status, 422, "a hand-marked question");
+  for (const bad of [{ index: -1, wording: "goes" }, { index: 1.5, wording: "goes" }, { index: "0", wording: "goes" }, { index: 0, wording: "" }, { index: 0, wording: "x".repeat(2000) }, { index: 0 }, { wording: "goes" }, { index: 0, wording: ["goes"] }, { index: 0, wording: "goes", dryRun: "yes" }]) {
+    const response = await teacher(`${A3}/assignments/${one.id}/unaccept-answer`, { body: bad });
+    assert([400, 422].includes(response.status), `${JSON.stringify(bad).slice(0, 50)} -> ${response.status}`);
+  }
+  assert.equal((await rm(randomUUID(), 0, "goes")).status, 404);
+  // override + hand mark survive a removal; dry run writes nothing
+  expectStatus(await teacher(`${A3}/submissions/${answer.id}/override`, { body: { key: "1", marks: 0 } }), 200, "override");
+  expectStatus(await teacher(`${A3}/submissions/${answer.id}/grade`, { body: { marks: { 2: 2 }, feedback: "ok" } }), 200, "hand mark");
+  const dry = expectStatus(await rm(one.id, 0, "atkr4acc", true), 200, "dry run");
+  assert.equal(dry.json.dryRun, true);
+  assert.deepEqual((await listed(one.id)).questions[0].accepted, ["goes", "atkr4acc"], "a dry run changed the paper");
+  const real = expectStatus(await rm(one.id, 0, "ATKR4ACC"), 200, "remove");
+  const kept = real.json.submissions.find((row) => row.id === answer.id);
+  assert.deepEqual(kept.overrides, { 1: 0 }, "override lost"); assert.deepEqual(kept.manualMarks, { 2: 2 }, "hand mark lost");
+  // the last wording cannot go, also not when two removals race
+  assert.equal((await rm(one.id, 0, "goes")).status, 409);
+  const two = expectStatus(await createR4({ marksRelease: "now" }, "Attack unaccept race", [{ kind: "complete", prompt: "He ...... home.", accepted: ["goes", "walks"], marks: 1 }]), 201, "race create").json.assignment;
+  const race = await Promise.all([rm(two.id, 0, "goes"), rm(two.id, 0, "walks"), rm(two.id, 0, "goes"), rm(two.id, 0, "walks")]);
+  const left = (await listed(two.id)).questions[0].accepted;
+  assert.equal(left.length, 1, `parallel removals left ${JSON.stringify(left)}`);
+  assert(race.every((response) => [200, 404, 409].includes(response.status)), race.map((r) => r.status).join(","));
+  assert.equal(race.filter((response) => response.status === 200).length, 1, "exactly one removal may win");
+  // a punctuation question: its only wording stays
+  assert.equal((await rm(one.id, 1, "Who is he?")).status, 409, "the only punctuation wording stays");
+  return `409 on the last wording, race left ${left.join("/")}`;
+});
+
+await attack("O08", "settings, release and retake validation: bad modes/dates/ids are refused with nothing stored; every round 4 teacher write is audited", async () => {
+  needDb();
+  const target = expectStatus(await createR4({}, "Attack settings"), 201, "create").json.assignment;
+  const snapshot = () => sql(`SELECT concat_ws('|',marks_release,marks_release_at,review_release,review_release_at,review_show_answers,audience) FROM learning_assignment WHERE id='${target.id}'`);
+  const before = snapshot();
+  const ok = { marksRelease: "manual", reviewRelease: "manual", reviewShowAnswers: true, audience: "everyone" };
+  for (const bad of [{ ...ok, marksRelease: "at" }, { ...ok, reviewRelease: "at" }, { ...ok, marksRelease: "never" }, { ...ok, marksRelease: 1 }, { ...ok, marksRelease: "at", marksReleaseAt: "tomorrow" },
+    { ...ok, marksRelease: "at", marksReleaseAt: "2026-13-45T00:00:00Z" }, { ...ok, audience: "everyone-ish" }, { ...ok, audience: "limited" }, { ...ok, reviewShowAnswers: "true" }, { ...ok, reviewShowAnswers: null }, {}, []]) {
+    const response = await settingsR4(target.id, bad);
+    assert([400, 422].includes(response.status), `settings ${JSON.stringify(bad).slice(0, 70)} -> ${response.status}`);
+  }
+  assert.equal(snapshot(), before, "a refused settings change stored something");
+  for (const bad of [{ what: "marks", action: "release", target: "all" }, { what: "marks", action: "hide", target: "marked" }, { what: "score", action: "release", target: "marked" }, { what: "marks", action: "release", target: "selected" },
+    { what: "marks", action: "release", target: "selected", submissionIds: [] }, { what: "marks", action: "release", target: "selected", submissionIds: ["x"] }, { what: "marks", action: "release", target: "selected", submissionIds: [randomUUID()] },
+    { what: "marks", action: "release", target: "selected", submissionIds: Array.from({ length: 600 }, () => randomUUID()) }, {}]) {
+    const response = await teacher(`${A3}/assignments/${target.id}/release`, { body: bad });
+    assert([400, 413, 422].includes(response.status), `release ${JSON.stringify(bad).slice(0, 70)} -> ${response.status}`);
+  }
+  // a submission of ANOTHER assignment cannot be released through this one
+  assert.equal((await releaseR4(target.id, "marks", "release", "selected", [r4.sa.id])).status, 422, "released another assignment's submission");
+  assert.equal(sql(`SELECT marks_released_at IS NULL FROM learning_submission WHERE id='${r4.sa.id}'`), "t");
+  // retake validation: draft source, past deadline, empty list, other year, absurd duration, non-uuid
+  const due = new Date(Date.now() + 86_400_000).toISOString();
+  const draft = expectStatus(await createR4({ publish: false }, "Attack retake draft", [r4Paper[1]]), 201, "draft").json.assignment;
+  for (const [id, body, want] of [[draft.id, { userIds: [r4.a.id], dueAt: due }, [409]], [r4.id, { userIds: [r4.a.id], dueAt: new Date(Date.now() - 1000).toISOString() }, [422]],
+    [r4.id, { userIds: [], dueAt: due }, [422]], [r4.id, { userIds: [r4.y2.id], dueAt: due }, [422]], [r4.id, { userIds: [r4.a.id], dueAt: due, durationMinutes: 100000 }, [422]],
+    [r4.id, { userIds: ["x"], dueAt: due }, [422]], [r4.id, { userIds: [r4.a.id], dueAt: "soon" }, [422]], [randomUUID(), { userIds: [r4.a.id], dueAt: due }, [404]],
+    [r4.id, { userIds: Array.from({ length: 600 }, () => randomUUID()), dueAt: due }, [413, 422]]]) {
+    const response = await teacher(`${A3}/assignments/${id}/retake`, { body });
+    assert(want.includes(response.status), `retake ${JSON.stringify(body).slice(0, 60)} -> ${response.status}`);
+  }
+  const good = expectStatus(await teacher(`${A3}/assignments/${r4.id}/retake`, { body: { userIds: [r4.c.id], dueAt: due, publish: true } }), 201, "retake");
+  assert.equal(good.json.assignment.retakeOf, r4.id); assert.equal(good.json.assignment.audience, "limited");
+  assert((await learningOf(r4.c)).assignments.some((entry) => entry.id === good.json.assignment.id));
+  assert(!(await learningOf(r4.d)).assignments.some((entry) => entry.id === good.json.assignment.id), "a retake leaked to a student who was not chosen");
+  expectStatus(await settingsR4(target.id, { ...ok, reviewShowAnswers: false }), 200, "settings ok");
+  expectStatus(await releaseR4(target.id, "review", "release", "marked"), 200, "release ok");
+  const audits = Object.fromEntries(sql("SELECT action,count(*) FROM admin_audit WHERE action LIKE 'learning_%' GROUP BY 1").split("\n").map((line) => line.split("|")));
+  for (const action of ["learning_settings", "learning_release", "learning_audience", "learning_retake", "learning_unaccept_answer"]) assert(Number(audits[action]) > 0, `no admin_audit row for ${action}`);
+  return "12 settings, 9 release and 9 retake bad bodies refused; audit rows present";
+});
+
+// ---- P: stamped image pixel and size caps -------------------------------------------------------------------------------------------
+/** A grayscale 1-bit PNG: huge dimensions cost almost nothing to build, so decompression bombs and thin strips can be made cheaply. */
+function bitPng(width, height, { lieWidth, lieHeight, noData = false } = {}) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(lieWidth ?? width, 0); header.writeUInt32BE(lieHeight ?? height, 4); header[8] = 1; header[9] = 0;
+  const parts = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk("IHDR", header)];
+  if (!noData) parts.push(pngChunk("IDAT", deflateSync(Buffer.alloc((Math.ceil(width / 8) + 1) * height), { level: 9 })));
+  parts.push(pngChunk("IEND", Buffer.alloc(0)));
+  return Buffer.concat(parts);
+}
+const pngSize = (buffer) => ({ width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) });
+
+await attack("P01", "stamped images: decompression bombs and forged headers are refused (never 5xx); thin strips and 1x1 stay bounded; enlargement ends at about 2000 px / 4 MP; large pictures are not enlarged and the viewer copy is capped", async () => {
+  await teacherSession();
+  const lesson = seedLessonId;
+  const upload = (body, title) => teacher(`${api}/admin/course/lessons/${lesson}/materials/file?titleEn=${title}&titleAr=x`, { method: "PUT", raw: true, body, headers: { "Content-Type": "image/png" }, timeout: 120_000 });
+  const made = [];
+  const tryUpload = async (label, body, accept) => {
+    const response = await upload(body, label);
+    assert(response.status < 500, `${label}: upload -> HTTP ${response.status} ${response.text.slice(0, 100)}`);
+    assert(accept.includes(response.status), `${label}: upload -> ${response.status}, wanted ${accept.join("/")}`);
+    if (response.status === 201) made.push(response.json.material);
+    return response;
+  };
+  const copy = async (material, query = "?download=1") => r4.a.jar(`${api}/course/lessons/${lesson}/materials/${material.id}/file${query}`, { timeout: 120_000 });
+  const notes = [];
+  try {
+    await tryUpload("BombZeros", bitPng(20000, 20000), [400, 413, 422]);                                              // 400 MP of zeros in about 50 KB
+    await tryUpload("BombLiar", bitPng(8, 8, { lieWidth: 60000, lieHeight: 60000, noData: true }), [400, 413, 422]);  // header claims 3.6 GP, carries no data
+    await tryUpload("BombSquare", bitPng(9000, 9000), [400, 413, 422]);                                               // 81 MP, just over the 80 MP cap
+    await tryUpload("ZeroWidth", bitPng(8, 8, { lieWidth: 0 }), [400, 413, 422]);
+    assert.equal(made.length, 0, "a bomb was accepted");
+    const tall = (await tryUpload("Strip1x10000", bitPng(1, 10000), [201, 422])).json?.material;
+    if (tall) for (const query of ["?download=1", "?viewer=1"]) {
+      const response = await copy(tall, query);
+      assert.equal(response.status, 200, `strip ${query} -> ${response.status}`);
+      const size = pngSize(response.bytes);
+      assert(size.height <= 10000 && size.width <= 10000, `strip grew to ${size.width}x${size.height}`);
+      assert(response.bytes.length < 5 * 1024 * 1024, `strip copy is ${response.bytes.length} bytes`);
+      notes.push(`strip ${size.width}x${size.height}`);
+    }
+    const wide = (await tryUpload("Strip10000x1", bitPng(10000, 1), [201, 422])).json?.material;
+    if (wide) { const response = await copy(wide); assert.equal(response.status, 200); const size = pngSize(response.bytes); assert(size.width <= 10000 && size.height <= 10000, `wide strip ${size.width}x${size.height}`); notes.push(`wide ${size.width}x${size.height}`); }
+    const tiny = (await tryUpload("Tiny1x1", bitPng(1, 1), [201, 422])).json?.material;
+    if (tiny) {
+      const response = await copy(tiny); assert.equal(response.status, 200, `1x1 -> ${response.status}`);
+      const size = pngSize(response.bytes);
+      assert(size.width <= 8 && size.height <= 8, `1x1 became ${size.width}x${size.height}`);
+      notes.push(`1x1 -> ${size.width}x${size.height}`);
+    }
+    const mid = (await tryUpload("Mid1000x10", bitPng(1000, 10), [201, 422])).json?.material;
+    if (mid) { const size = pngSize((await copy(mid)).bytes); assert(size.width * size.height <= 4_000_000 && size.width <= 2000, `1000x10 became ${size.width}x${size.height}`); notes.push(`1000x10 -> ${size.width}x${size.height}`); }
+    // A small picture is enlarged to 2000 px; the 4 MP cap and the 2000 px edge both hold; a large picture is not enlarged.
+    const small = (await tryUpload("Small400x300", bitPng(400, 300), [201])).json.material;
+    assert.deepEqual(pngSize((await copy(small)).bytes), { width: 2000, height: 1500 }, "a 400x300 picture is enlarged to 2000 px");
+    const chunky = (await tryUpload("Chunky1000x1000", bitPng(1000, 1000), [201])).json.material;
+    const chunkySize = pngSize((await copy(chunky)).bytes);
+    assert(chunkySize.width * chunkySize.height <= 4_000_000 && chunkySize.width <= 2000, `1000x1000 became ${chunkySize.width}x${chunkySize.height}`);
+    const large = (await tryUpload("Large4000x4000", bitPng(4000, 4000), [201])).json.material;
+    assert.deepEqual(pngSize((await copy(large)).bytes), { width: 4000, height: 4000 }, "a large picture must not be enlarged");
+    const viewer = pngSize((await copy(large, "?viewer=1")).bytes);
+    assert(Math.max(viewer.width, viewer.height) <= 2400, `viewer copy ${viewer.width}x${viewer.height}`);
+    notes.push(`400x300 -> 2000x1500, 1000x1000 -> ${chunkySize.width}x${chunkySize.height}, 4000x4000 viewer ${viewer.width}x${viewer.height}`);
+    assert.equal((await guest(`${api}/health`)).status, 200, "the API is unhealthy after the image probes");
+  } finally {
+    for (const material of made) await teacher(`${api}/admin/course/materials/${material.id}`, { method: "DELETE", body: {} });
+  }
+  return notes.join("; ");
+});
+
 // ---- N: rate limits (last: each loop empties a teacher write bucket for the remaining hour) ----------------------------------------
 await attack("N01", "rate limits on the new teacher writes answer 429 + Retry-After once the hourly bucket is empty (and keep refusing)", async () => {
   await teacherSession();
@@ -1940,6 +2362,12 @@ await attack("N01", "rate limits on the new teacher writes answer 429 + Retry-Af
     ["cancel-upload", 60, () => teacher(`${api}/admin/media/lessons/${ghost}/cancel-upload`, { body: {} })],
     ["student summary", 120, () => teacher(`${api}/admin/students/STU-1999-000001/summary`)],
     ["override", 600, () => teacher(`${A3}/submissions/${ghost}/override`, { body: { key: "0", marks: 0 } })],
+    // Round 4 writes. unaccept-answer shares the "learning-accept" bucket, which the accept-answer line above has already emptied.
+    ["unaccept-answer (shares the accept bucket)", 0, () => teacher(`${A3}/assignments/${ghost}/unaccept-answer`, { body: { index: 0, wording: "x", dryRun: true } })],
+    ["settings", 240, () => teacher(`${A3}/assignments/${ghost}/settings`, { body: { marksRelease: "manual", reviewRelease: "manual", reviewShowAnswers: true, audience: "everyone" } })],
+    ["audience", 240, () => teacher(`${A3}/assignments/${ghost}/audience`, { body: { add: [ghost] } })],
+    ["release", 300, () => teacher(`${A3}/assignments/${ghost}/release`, { body: { what: "marks", action: "release", target: "marked" } })],
+    ["retake", 30, () => teacher(`${A3}/assignments/${ghost}/retake`, { body: { userIds: [ghost], dueAt: new Date(Date.now() + 86_400_000).toISOString() } })],
   ];
   const notes = [];
   for (const [label, capacity, send] of table) {

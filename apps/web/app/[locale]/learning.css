@@ -48,7 +48,7 @@
 .lx-pick:focus-visible, .lx-icon:focus-visible, .lx-choice:has(input:focus-visible) { outline: 3px solid var(--pen); outline-offset: 2px; }
 
 /* Exam paper */
-.lx-paper { display: grid; gap: 16px; }
+.lx-paper { display: grid; gap: 16px; position: relative; }
 .lx-sticky { position: sticky; inset-block-start: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--sheet); box-shadow: 0 2px 10px rgb(var(--shadow) / 8%); }
 .lx-sticky-main { display: grid; gap: 2px; min-inline-size: 0; }
 .lx-sticky-main strong { overflow-wrap: anywhere; }
@@ -183,3 +183,117 @@ fieldset.lx-q, fieldset.lx-sub { border: 1px solid var(--line); }
 .lx-changed strong { color: var(--ink); }
 .lx-log { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: .82rem; color: var(--muted); }
 .lx-accept { display: inline-flex; align-items: center; gap: 6px; justify-self: start; margin-block-start: 6px; }
+
+/* ---------- Round 4: results release, limited access, retakes, review, exam integrity ---------- */
+.lx-section { display: grid; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.lx-section h4 { margin: 0; font-size: 1.05rem; }
+.lx-mode { display: grid; gap: 8px; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.lx-mode legend { padding: 0; font-weight: 700; font-size: .92rem; margin-block-end: 4px; }
+.lx-mode-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.lx-mode-option { position: relative; display: inline-flex; align-items: center; gap: 8px; min-block-size: 40px; padding: 8px 14px; border: 1.5px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink); font-weight: 600; font-size: .9rem; cursor: pointer; }
+.lx-mode-option input { position: absolute; opacity: 0; inline-size: 1px; block-size: 1px; }
+.lx-mode-option > span { display: inline-flex; align-items: center; gap: 6px; }
+.lx-mode-option.lx-on { border-color: var(--pen); background: var(--sage); color: var(--pen-deep); }
+.lx-mode-option:has(input:focus-visible) { outline: 3px solid var(--pen); outline-offset: 2px; }
+.lx-mode-date { max-inline-size: 320px; }
+.lx-check { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.lx-people { display: grid; gap: 8px; }
+.lx-person-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.lx-person-chips li { display: inline-flex; align-items: center; gap: 8px; padding-block: 4px; padding-inline: 12px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--sheet); font-size: .88rem; }
+.lx-icon-sm { display: inline-grid; place-items: center; inline-size: 24px; block-size: 24px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; }
+.lx-icon-sm:hover:not(:disabled) { background: var(--bad-bg); color: var(--bad-ink); }
+.lx-icon-sm:disabled { opacity: .35; cursor: not-allowed; }
+.lx-icon-sm:focus-visible { outline: 2px solid var(--pen); outline-offset: 1px; }
+.lx-search { display: flex; align-items: center; gap: 8px; padding-inline: 12px; border: 1.5px solid var(--field-line); border-radius: 12px; background: var(--sheet); }
+.lx-search input { flex: 1; min-inline-size: 0; border: 0; background: transparent; outline: 0; }
+.lx-search:focus-within { outline: 3px solid var(--pen); outline-offset: 1px; }
+.lx-results-box { display: grid; gap: 4px; max-block-size: 260px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--sheet); }
+.lx-pick-option { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); text-align: start; cursor: pointer; }
+.lx-pick-option:hover:not(:disabled) { background: var(--sage); }
+.lx-pick-option:focus-visible { outline: 2px solid var(--pen); }
+/* A student ID is one unit: it must not break at its hyphens (and mirror oddly inside an Arabic line). */
+.lx-person-chips bdi.lx-hint, .lx-pick-option bdi.lx-hint { white-space: nowrap; }
+.lx-access { margin-block-start: 8px; }
+.lx-access summary { display: flex; align-items: center; gap: 6px; }
+.lx-access-body { display: grid; gap: 14px; padding-block-start: 10px; }
+
+/* Marking-area release strip */
+.lx-release { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); margin-block-start: 8px; }
+.lx-release-status { display: grid; gap: 2px; font-size: .9rem; font-weight: 600; }
+.lx-release-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.lx-menu { position: relative; }
+.lx-menu > summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; }
+.lx-menu > summary::-webkit-details-marker { display: none; }
+.lx-menu-list { position: absolute; inset-inline-start: 0; inset-block-start: calc(100% + 6px); z-index: 12; display: grid; gap: 2px; inline-size: max-content; max-inline-size: min(340px, 86vw); padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--sheet); box-shadow: 0 8px 24px rgb(var(--shadow) / 18%); }
+.lx-menu-list button { padding: 10px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: inherit; font-size: .9rem; text-align: start; cursor: pointer; }
+.lx-menu-list button:hover:not(:disabled) { background: var(--sage); }
+.lx-menu-list button:disabled { opacity: .45; cursor: not-allowed; }
+.lx-menu-list button:focus-visible { outline: 2px solid var(--pen); }
+.lx-menu-list .lx-hint { padding: 6px 12px; }
+.lx-pick-panel { display: grid; gap: 10px; padding: 12px; border: 1px dashed var(--rule); border-radius: 12px; background: var(--sheet); }
+.lx-pick-panel p { margin: 0; }
+.lx-pick-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.lx-pick-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; max-block-size: 300px; overflow: auto; }
+.lx-pick-list label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.lx-pick-list input { inline-size: 20px; block-size: 20px; min-block-size: 0; flex: none; accent-color: var(--pen); }
+.lx-pick-state { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
+
+/* Accepted wordings with a remove button */
+.lx-wordings { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.lx-wordings li { display: inline-flex; align-items: center; gap: 4px; padding-block: 2px; padding-inline: 10px 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); font-size: .88rem; overflow-wrap: anywhere; }
+.lx-wordings li:not(:has(button)) { padding-inline: 10px; }
+.lx-replaces { color: var(--warn-ink); font-weight: 600; }
+
+/* Student results and review */
+.lx-wait { color: var(--muted); }
+.lx-countdown { display: inline-block; padding: 1px 10px; border-radius: 999px; background: var(--sage); color: var(--pen-deep); font-weight: 700; font-variant-numeric: tabular-nums; }
+.lx-review { display: grid; gap: 16px; }
+.lx-rv-summary { display: grid; gap: 8px; padding: clamp(14px, 3vw, 22px); border: 1px solid var(--line); border-radius: 16px; background: var(--sheet); }
+.lx-rv-summary h2, .lx-rv-summary p { margin: 0; }
+.lx-rv-feedback { display: grid; gap: 4px; padding: 10px 14px; border-inline-start: 4px solid var(--pen); background: var(--sage); border-radius: 8px; }
+.lx-rv-feedback p { margin: 0; }
+.lx-rv-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.lx-rv { border: 1px solid var(--line); border-inline-start-width: 5px; border-radius: 14px; background: var(--sheet); overflow: hidden; }
+.lx-rv-card-right { border-inline-start-color: var(--ok-solid); }
+.lx-rv-card-wrong { border-inline-start-color: var(--red); }
+.lx-rv-card-partial { border-inline-start-color: var(--warn-solid); }
+.lx-rv-card-pending { border-inline-start-color: var(--rule); }
+.lx-rv-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 10px; padding: 12px 14px; }
+.lx-rv-prompt { flex: 1 1 14rem; min-inline-size: 0; overflow-wrap: anywhere; font-weight: 600; line-height: 1.55; }
+.lx-rv-verdict { display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px; border-radius: 999px; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+.lx-rv-verdict.lx-rv-right { background: var(--ok-bg); color: var(--ok-ink); }
+.lx-rv-verdict.lx-rv-wrong { background: var(--bad-bg); color: var(--bad-ink); }
+.lx-rv-verdict.lx-rv-partial { background: var(--warn-bg); color: var(--warn-ink); }
+.lx-rv-verdict.lx-rv-pending { background: var(--sage); color: var(--muted); }
+.lx-rv-body { display: grid; gap: 8px; padding: 0 14px 14px; }
+.lx-rv-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; align-items: start; padding: 8px 10px; border-radius: 10px; background: var(--paper); font-size: .95rem; }
+.lx-rv-row-right { background: var(--ok-bg); color: var(--ok-ink); }
+.lx-rv-row-wrong { background: var(--bad-bg); color: var(--bad-ink); }
+.lx-rv-row-partial { background: var(--warn-bg); color: var(--warn-ink); }
+.lx-rv-row-key { background: var(--ok-soft); border: 1px dashed var(--ok-line); }
+.lx-rv-label { font-size: .78rem; font-weight: 700; padding-block-start: 2px; opacity: .85; }
+.lx-rv-value { min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.lx-rv-value .learning-text { white-space: pre-wrap; }
+.lx-rv-sub { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-inline-start-width: 4px; border-radius: 10px; }
+.lx-rv-subhead { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+
+/* Exam integrity: the paper cannot be selected, copied or printed (typing in answer boxes works as usual). */
+.lx-secure { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.lx-secure input, .lx-secure textarea { -webkit-user-select: text; user-select: text; }
+.lx-print-note { display: none; }
+/* Confined to the paper (not the site header). Each copy owns a fixed 24rem cell, wider than the text, so copies never touch. */
+.lx-watermark { position: absolute; inset: 0; z-index: 4; overflow: hidden; pointer-events: none; opacity: .07; color: var(--ink); }
+.lx-watermark > div { position: absolute; inset: -40%; display: flex; flex-wrap: wrap; align-content: space-around; justify-content: space-around; gap: 4.5rem 2rem; transform: rotate(-20deg); }
+.lx-watermark span { flex: 0 0 24rem; max-inline-size: 24rem; overflow: hidden; text-align: center; font-size: .85rem; font-weight: 700; white-space: nowrap; letter-spacing: .02em; }
+@media print {
+  .lx-secure, .lx-watermark { display: none !important; }
+  .lx-print-note { display: block; font-size: 1.2rem; }
+}
+
+@media (max-width: 650px) {
+  .lx-rv-row { grid-template-columns: 1fr; gap: 2px; }
+  .lx-menu-list { inline-size: min(300px, 86vw); }
+  .lx-release-actions .lx-menu { flex: 1 1 100%; }
+  .lx-release-actions .lx-menu > summary { inline-size: 100%; justify-content: space-between; }
+  .lx-pick-state { margin-inline-start: 0; }
+}

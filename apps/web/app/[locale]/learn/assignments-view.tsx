@@ -5,7 +5,7 @@ import Link from "next/link";
 import type { Locale } from "../../../lib/content";
 import { prettyDate, useStudentLearning } from "../learning";
 import { StudentAssessment } from "../learning-exam";
-import type { Assignment, Submission } from "../learning-model";
+import type { Assignment, StudentSubmission } from "../learning-model";
 import { Locked } from "./lessons-view";
 import { useStudent } from "./student-shell";
 
@@ -15,11 +15,12 @@ export type Badge = { key: "graded" | "submitted" | "overdue" | "today" | "soon"
 const cairoDay = (ms: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo" }).format(ms);
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / 86_400_000;
 
-export function assignmentBadge(locale: Locale, item: Assignment, submission: Submission | undefined, now: number): Badge {
+export function assignmentBadge(locale: Locale, item: Assignment, submission: StudentSubmission | undefined, now: number): Badge {
   const t = (en: string, ar: string) => (locale === "ar" ? ar : en);
   const number = new Intl.NumberFormat(locale === "ar" ? "ar-EG" : "en");
   if (submission) {
-    return submission.score !== null || submission.earnedMarks !== null
+    // Only a released result counts as graded; before that the student sees "Submitted" and nothing else.
+    return submission.marksVisible && (submission.score != null || submission.earnedMarks != null)
       ? { key: "graded", tone: "ok", text: t("Graded", "تم التصحيح") }
       : { key: "submitted", tone: "info", text: t("Submitted", "تم التسليم") };
   }
@@ -40,7 +41,7 @@ export function kindLabel(item: Assignment, t: (en: string, ar: string) => strin
 }
 
 /** Open work first, soonest deadline on top and undated last; finished work follows. */
-export function sortAssignments(items: Assignment[], submissions: Submission[] | undefined) {
+export function sortAssignments(items: Assignment[], submissions: StudentSubmission[] | undefined) {
   const done = new Set((submissions ?? []).map((item) => item.assignmentId));
   const when = (item: Assignment) => item.dueAt ? Date.parse(item.dueAt) : Number.POSITIVE_INFINITY;
   return items.toSorted((a, b) => Number(done.has(a.id)) - Number(done.has(b.id)) || (when(a) === when(b) ? 0 : when(a) < when(b) ? -1 : 1));
@@ -83,8 +84,8 @@ export function AssignmentsList() {
 }
 
 export function AssignmentView({ id }: { id: string }) {
-  const { locale, t, active } = useStudent();
-  const { data, busy, notice, error, offset, start, submit } = useStudentLearning(locale, active);
+  const { locale, t, active, user } = useStudent();
+  const { data, busy, notice, error, offset, start, submit, refresh } = useStudentLearning(locale, active);
   const Back = locale === "ar" ? ArrowRight : ArrowLeft;
   const item = data?.assignments.find((entry) => entry.id === id);
   const submission = data?.submissions?.find((entry) => entry.assignmentId === id);
@@ -109,8 +110,8 @@ export function AssignmentView({ id }: { id: string }) {
         {item.dueAt ? <span>{t("Deadline", "الموعد النهائي")} <bdi>{prettyDate(locale, item.dueAt)}</bdi></span> : null}
       </p>
       <p className="learning-text">{item.instructions[locale]}</p>
-      <StudentAssessment locale={locale} item={item} submission={submission} offset={offset} busy={busy}
-        onStart={() => void start(item)} onSubmit={(answers, paste) => submit(item, answers, paste)} />
+      <StudentAssessment locale={locale} item={item} submission={submission} offset={offset} busy={busy} publicId={user.publicId}
+        onStart={() => void start(item)} onSubmit={(answers, paste, signals) => submit(item, answers, paste, signals)} onReload={refresh} />
     </article>}
   </section>;
 }

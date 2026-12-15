@@ -31,7 +31,7 @@
 .sv:not(.sv-active):not(.sv-paused) .sv-surface { cursor: none; }
 
 /* Forensic watermark: always above the video, below controls, never interactive. Light on purpose:
-   one drifting label (~38%) plus eight faint copies (~13%), same wording and bold sans type as the stamp on images
+   one drifting label (~38%) plus faint copies (~13%; count and size follow the player, see watermark-layout.ts), same wording and bold sans type as the stamp on images
    and PDFs. Only transform moves, so it stays on the compositor. */
 .sv-wm { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; container-type: size; contain: strict; }
 .sv-wm-tag, .sv-wm-faint {
@@ -40,12 +40,12 @@
   color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 1px 1px 2px #000, -1px -1px 2px #000;
 }
 .sv-wm-tag {
-  left: 0; top: 0; opacity: 0.38; font-size: 0.9rem; will-change: transform;
-  --wx: 6; --wy: 12;
-  transform: translate(calc(var(--wx) * 1cqw), calc(var(--wy) * 1cqh));
+  left: 0; top: 0; opacity: 0.38; will-change: transform;
+  --wx: 6px; --wy: 12px;
+  transform: translate(var(--wx), var(--wy));
   transition: transform 4s ease-in-out;
 }
-.sv-wm-faint { opacity: 0.13; font-size: 0.72rem; transform: rotate(-28deg); }
+.sv-wm-faint { opacity: 0.13; transform: translate(-50%, -50%) rotate(-28deg); } /* left/top = the copy's centre; sizes come from watermark-layout.ts */
 
 /* Scrim behind controls */
 .sv::after {
@@ -159,7 +159,6 @@
   .sv-skip { display: none; }
   .sv-text span { display: none; }
   .sv-big { inline-size: 64px; block-size: 64px; }
-  .sv-wm-tag, .sv-wm-faint { font-size: 0.6rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

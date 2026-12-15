@@ -30,10 +30,11 @@ import {
   Check, Captions, Gauge, Loader2, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw,
   Settings2, Volume1, Volume2, VolumeX,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { ApiError, get, post } from "../../lib/api";
 import { localized, type Locale } from "../../lib/content";
 import type { StudentLesson, WatchProgress } from "./media-model";
+import { createTour, seedOf, watermarkLayout } from "./watermark-layout";
 import "./player.css";
 
 type Lease = { url: string; expiresAt: string; leaseId: string; lessonId: string };
@@ -66,42 +67,64 @@ function fmt(seconds: number) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
 
-// Faint static copies (percent of the frame from the top-left): spread over the whole picture, like the stamp on images and PDFs.
-const FAINT_SPOTS = [
-  { x: 4, y: 8 }, { x: 52, y: 8 }, { x: 28, y: 26 }, { x: 4, y: 44 }, { x: 52, y: 44 }, { x: 28, y: 62 }, { x: 4, y: 80 }, { x: 52, y: 80 },
-];
-
 /**
  * Forensic overlay, balanced to match the stamp on images and PDFs: one slowly drifting label (student ID + time,
- * ~38 %) and eight faint (~13 %) static copies spread over the frame so cropping a corner does not remove the mark.
- * Same wording and typography as the materials; no name or email.
- * Moves with a CSS transform transition only and updates its text through a ref: no React state, no layout.
+ * ~38 %) and faint (~13 %) static copies spread evenly over the WHOLE frame so cropping a corner does not remove the mark.
+ * Size, spacing and the number of copies follow the player's measured size (see watermark-layout.ts), so a small window
+ * looks like the full-screen one instead of crowding. Same wording and typography as the materials; no name or email.
+ * The label moves with a CSS transform transition and updates its text through a ref; copies re-lay out only on resize.
  */
 function ForensicWatermark({ info }: { info: WatermarkInfo }) {
+  const frameRef = useRef<HTMLDivElement>(null);
   const tagRef = useRef<HTMLElement>(null);
+  const sizeRef = useRef({ width: 0, height: 0 });
   const text = info.label ?? info.id;
   const [faintText] = useState(() => `${text} · ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const seed = useMemo(() => seedOf(text), [text]);
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    // Sizes are rounded to 8 px so a window drag does not re-lay out on every pixel.
+    const measure = () => {
+      const width = Math.round(frame.clientWidth / 8) * 8, height = Math.round(frame.clientHeight / 8) * 8;
+      sizeRef.current = { width: frame.clientWidth, height: frame.clientHeight };
+      setSize((old) => (old.width === width && old.height === height ? old : { width, height }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, []);
+  const layout = useMemo(() => (size.width > 0 && size.height > 0 ? watermarkLayout(size.width, size.height, faintText.length, seed) : null), [size, faintText, seed]);
+  const tagFont = layout?.tagFont ?? 14.4;
   useEffect(() => {
     const tag = tagRef.current;
     if (!tag) return;
     let timer = 0;
+    const tour = createTour(seed);
     const stamp = () => `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    const place = () => {
+      const { width, height } = sizeRef.current;
+      const spot = tour(width, height, tag.offsetWidth, tag.offsetHeight);
+      tag.style.setProperty("--wx", `${Math.round(spot.x)}px`);
+      tag.style.setProperty("--wy", `${Math.round(spot.y)}px`);
+    };
     const hop = () => {
       tag.textContent = `${text} · ${stamp()}`;
-      tag.style.setProperty("--wx", String(2 + Math.random() * 38));
-      tag.style.setProperty("--wy", String(4 + Math.random() * 86));
+      place();
       timer = window.setTimeout(hop, 6000 + Math.random() * 3000);
     };
     tag.textContent = `${text} · ${stamp()}`;
     timer = window.setTimeout(hop, 2500);
     return () => window.clearTimeout(timer);
-  }, [text]);
+  }, [text, seed]);
   return (
-    <div className="sv-wm" aria-hidden>
-      {FAINT_SPOTS.map((spot, index) => (
-        <bdi key={index} dir="ltr" className="sv-wm-faint" style={{ left: `${spot.x}%`, top: `${spot.y}%` }}>{faintText}</bdi>
+    <div className="sv-wm" aria-hidden ref={frameRef}>
+      {layout?.spots.map((spot, index) => (
+        <bdi key={index} dir="ltr" className="sv-wm-faint" style={{ left: `${spot.x}px`, top: `${spot.y}px`, fontSize: `${layout.faintFont}px` }}>{faintText}</bdi>
       ))}
-      <bdi ref={tagRef} dir="ltr" className="sv-wm-tag" />
+      <bdi ref={tagRef} dir="ltr" className="sv-wm-tag" style={{ fontSize: `${tagFont}px` }} />
     </div>
   );
 }

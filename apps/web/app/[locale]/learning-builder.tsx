@@ -7,6 +7,7 @@ import {
 import { ApiError } from "../../lib/api";
 import { localized, type Locale } from "../../lib/content";
 import { useConfirm } from "./confirm-dialog";
+import { AccessSection, defaultResults, resultsPayload, resultsProblems, type Person, type ResultsPayload } from "./learning-access";
 import { GapSentence } from "./learning-exam";
 import {
   containsWord, gapCount, questionMarks, sectionKeys, sectionLabel, totalMarks, writingKinds, writingLabel,
@@ -19,7 +20,7 @@ type Translate = (en: string, ar: string) => string;
 export type AssessmentPayload = {
   year: number; kind: Assignment["kind"]; title: Copy; instructions: Copy; dueAt: string | null;
   durationMinutes: number | null; questions: Question[]; publish: boolean;
-};
+} & Partial<ResultsPayload> & { audience?: "everyone" | "limited"; audienceUserIds?: string[] };
 
 const pickerKinds: { kind: Exclude<QuestionKind, "text" | "choice">; icon: typeof ListChecks; en: string; ar: string }[] = [
   { kind: "mcq", icon: ListChecks, en: "Choose (MCQ)", ar: "اختار" },
@@ -358,6 +359,10 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
   const [dueAt, setDueAt] = useState(toLocalInput(initial?.dueAt ?? null));
   const [duration, setDuration] = useState(initial?.durationMinutes ? String(initial.durationMinutes) : "");
   const [publish, setPublish] = useState(false);
+  /** Results and who-can-take-it are set when creating; an existing assessment edits them from its own panel. */
+  const [results, setResults] = useState(defaultResults);
+  const [audience, setAudience] = useState<"everyone" | "limited">("everyone");
+  const [people, setPeople] = useState<Person[]>([]);
   const [problems, setProblems] = useState<string[]>([]);
   const [failure, setFailure] = useState("");
   const [saving, setSaving] = useState(false);
@@ -390,6 +395,10 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
     if (!instructions.en.trim() || !instructions.ar.trim()) found.push(t("Add instructions in English and Arabic.", "أضف التعليمات بالعربية والإنجليزية."));
     if (!drafts.length) found.push(t("Add at least one question.", "أضف سؤالاً واحداً على الأقل."));
     drafts.forEach((entry, index) => findProblems(entry.q, t).forEach((message) => found.push(`${t("Question", "السؤال")} ${index + 1}: ${message}`)));
+    if (!initial) {
+      found.push(...resultsProblems(results, t));
+      if (audience === "limited" && publish && people.length === 0) found.push(t("Limited access needs at least one student before it can be published.", "الوصول المحدود محتاج طالب واحد على الأقل قبل النشر."));
+    }
     setProblems(found);
     setFailure("");
     if (found.length) return;
@@ -408,12 +417,15 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
         year, kind, title: { en: title.en.trim(), ar: title.ar.trim() }, instructions: { en: instructions.en.trim(), ar: instructions.ar.trim() },
         dueAt: dueAt ? new Date(dueAt).toISOString() : null, durationMinutes: duration ? Number(duration) : null,
         questions: drafts.map((entry) => clean(entry.q)), publish,
+        ...(initial ? {} : { ...resultsPayload(results), audience, audienceUserIds: audience === "limited" ? people.map((person) => person.userId) : [] }),
       }, saveKey.current);
     } catch (error) {
       const code = error instanceof ApiError ? error.code : "";
       setFailure(code === "assignment_has_submissions"
         ? t("Students have already submitted this assessment, so it can no longer be edited.", "الطلاب سلّموا هذا التقييم بالفعل، فلا يمكن تعديله.")
         : code === "learning_due_in_past" ? t("The deadline must be in the future.", "لازم يكون الموعد النهائي في المستقبل.")
+          : code === "learning_audience_empty" ? t("Limited access needs at least one student before it can be published.", "الوصول المحدود محتاج طالب واحد على الأقل قبل النشر.")
+          : code === "learning_audience_invalid" ? t("One of the chosen students is not in this year.", "أحد الطلاب المختارين مش في السنة دي.")
           : t("The assessment could not be saved. Check every field and try again.", "تعذّر حفظ التقييم. راجع كل الحقول وحاول مرة أخرى."));
     } finally {
       inFlight.current = false;
@@ -424,7 +436,7 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
   return <form className="form lx-builder" onSubmit={(event) => void save(event)} noValidate>
     {dialog}
     <div className="lx-inline">
-      <Field label={t("Academic year", "السنة الدراسية")}><select value={year} onChange={(event) => setYear(Number(event.target.value))}>
+      <Field label={t("Academic year", "السنة الدراسية")}><select value={year} onChange={(event) => { setYear(Number(event.target.value)); setPeople([]); }}>
         {[1, 2, 3].map((value) => <option key={value} value={value}>{value}</option>)}</select></Field>
       <Field label={t("Type", "النوع")}><select value={kind} onChange={(event) => setKind(event.target.value as Assignment["kind"])}>
         <option value="assignment">{t("Assignment", "واجب")}</option><option value="quiz">{t("Quiz", "اختبار قصير")}</option>
@@ -441,6 +453,10 @@ export function AssessmentBuilder({ locale, initial, busy, onSave, onCancel }: {
         <textarea rows={3} value={instructions[language]} dir={language === "ar" ? "rtl" : "ltr"} lang={language}
           onChange={(event) => setInstructions({ ...instructions, [language]: event.target.value })} /></label>
     ))}</div>
+
+    {!initial && <AccessSection locale={locale} year={year} results={results} onResults={setResults} audience={audience} onAudience={setAudience} people={people}
+      onAdd={(person) => setPeople((before) => before.some((entry) => entry.userId === person.userId) ? before : [...before, person])}
+      onRemove={(person) => setPeople((before) => before.filter((entry) => entry.userId !== person.userId))} />}
 
     <div className="lx-bar" role="status">
       <strong>{t("Questions", "الأسئلة")}: {drafts.length}</strong>

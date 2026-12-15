@@ -20,6 +20,8 @@ export type GradePayload = { score?: number; marks?: Record<string, number>; fee
 export type GradeHandler = (submission: Submission, payload: GradePayload) => Promise<Submission>;
 export type OverrideHandler = (submission: Submission, key: string, marks: number | null) => Promise<Submission>;
 export type AcceptHandler = (submission: Submission, index: number) => Promise<{ changed: number; submissions: Submission[] }>;
+/** Takes one accepted wording back out. With dryRun it only reports how many students would be re-marked. */
+export type UnacceptHandler = (index: number, wording: string, dryRun: boolean) => Promise<{ changed: number; submissions?: Submission[] }>;
 type Status = { id: string; state: "saving" | "saved" | "error"; at?: string; message?: string };
 
 const PAGE_SIZE = 5;
@@ -41,6 +43,27 @@ function earnedOf(detail: Detail) {
 }
 
 const fmt = (value: number) => String(Math.round(value * 100) / 100);
+
+/** "1 min 20 s" / "45 s" / "1 h 05 min". */
+/** Arabic count of times: مرة / مرتين / 3-10 مرات / 11+ مرة. */
+const arTimes = (n: number) => (n === 1 ? "مرة" : n === 2 ? "مرتين" : n <= 10 ? `${n} مرات` : `${n} مرة`);
+function awayText(ms: number, t: Translate) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) return t(`${hours} h ${String(minutes).padStart(2, "0")} min`, `${hours} س ${String(minutes).padStart(2, "0")} د`);
+  if (minutes > 0) return t(`${minutes} min ${seconds} s`, `${minutes} د ${seconds} ث`);
+  return t(`${seconds} s`, `${seconds} ث`);
+}
+
+/** True when the student's wording is already one of the accepted ones (same comparison the server uses). */
+function alreadyAccepted(question: Question, given: string) {
+  if (question.kind !== "complete" && question.kind !== "rewrite" && question.kind !== "punctuation") return false;
+  const list = question.kind === "punctuation" ? [question.correct ?? "", ...(question.accepted ?? [])] : question.accepted ?? [];
+  const target = foldAnswer(question, given);
+  return list.some((entry) => foldAnswer(question, entry) === target);
+}
 
 /** A question counts as manual when the teacher has to enter marks for it (or a part of it). */
 function isManual(question: Question) {
@@ -94,6 +117,8 @@ function friendlyError(error: unknown, t: Translate) {
     case "learning_accept_missing_word": return t("This rewrite does not contain the given word, so it cannot be accepted.", "إعادة الكتابة دي لا تحتوي الكلمة المعطاة فلا يمكن قبولها.");
     case "learning_accept_empty": case "learning_accept_too_long": case "learning_accept_unsupported":
       return t("This answer cannot be accepted for everyone.", "لا يمكن قبول هذه الإجابة للجميع.");
+    case "learning_accept_last": return t("The last accepted answer cannot be removed. Add another one first.", "آخر إجابة مقبولة لا يمكن حذفها. أضف إجابة أخرى الأول.");
+    case "learning_accept_not_found": return t("That wording is no longer in the list. Reload and try again.", "الصياغة دي لم تعد في القائمة. أعد التحميل وحاول تاني.");
     case "sign_in_required": return t("Your session ended. Sign in again, then save.", "انتهت الجلسة. سجّل الدخول ثم احفظ.");
   }
   if (error.status === 401 || error.status === 403) return t("You are not allowed to grade this. Sign in again.", "غير مسموح لك بالتصحيح. سجّل الدخول مرة أخرى.");
@@ -119,8 +144,10 @@ function typing(target: EventTarget | null) {
 }
 
 /** Read-only view of one auto-marked question: what the student chose and whether it earned the marks. */
-function AutoRow({ question, answer, detail, index, locale, t, controls, accept }: {
+function AutoRow({ question, answer, detail, index, locale, t, controls, accept, wordings }: {
   question: Question; answer: Answer; detail: Detail; index: number; locale: Locale; t: Translate;
+  /** The accepted wordings, each with its remove button. */
+  wordings: (list: string[], index: number) => ReactNode;
   /** Override controls for one markable part ("i" or "i.j"). */
   controls: (key: string, max: number, earned: number) => ReactNode;
   accept: ReactNode;
@@ -145,11 +172,11 @@ function AutoRow({ question, answer, detail, index, locale, t, controls, accept 
     }
     case "complete": return <div className="lx-auto-row">{head(question.prompt, earnedOf(detail), questionMarks(question))}
       <Pair label={t("Student", "الطالب")}>{show(answer, none)}</Pair>
-      <Pair label={t("Accepted", "المقبول")}>{(question.accepted ?? []).join(" / ")}</Pair>
+      <Pair label={t("Accepted", "المقبول")}>{wordings(question.accepted ?? [], index)}</Pair>
       {accept}{controls(String(index), questionMarks(question), earnedOf(detail))}</div>;
     case "rewrite": return <div className="lx-auto-row">{head(`${question.prompt} (${question.word})`, earnedOf(detail), questionMarks(question))}
       <Pair label={t("Student", "الطالب")}><span dir="ltr">{show(answer, none)}</span></Pair>
-      <Pair label={t("Accepted", "المقبول")}><span dir="ltr">{(question.accepted ?? []).join("  |  ")}</span></Pair>
+      <Pair label={t("Accepted", "المقبول")}>{wordings(question.accepted ?? [], index)}</Pair>
       {accept}{controls(String(index), questionMarks(question), earnedOf(detail))}</div>;
     case "find_mistake": {
       const pair = answer && typeof answer === "object" && !Array.isArray(answer) ? answer : { wrong: "", correction: "" };
@@ -160,7 +187,7 @@ function AutoRow({ question, answer, detail, index, locale, t, controls, accept 
     }
     case "punctuation": return <div className="lx-auto-row">{head(question.prompt, earnedOf(detail), questionMarks(question))}
       <Pair label={t("Student", "الطالب")}>{show(answer, none)}</Pair>
-      <Pair label={t("Correct", "الصحيح")}>{[question.correct, ...(question.accepted ?? [])].join("  |  ")}</Pair>
+      <Pair label={t("Correct", "الصحيح")}>{wordings([question.correct ?? "", ...(question.accepted ?? [])].filter(Boolean), index)}</Pair>
       {accept}{controls(String(index), questionMarks(question), earnedOf(detail))}</div>;
     case "reading": {
       const values = Array.isArray(answer) ? answer : [];
@@ -252,6 +279,10 @@ function OverrideBar({ slotKey, max, earned, submission, disabled, onSet, t, loc
 }) {
   const [partial, setPartial] = useState("");
   const overridden = submission.overrides?.[slotKey];
+  const [slotI, slotJ] = slotKey.split(".").map(Number);
+  const rawSlot = submission.rawAutoDetail?.[slotI];
+  const rawValue = slotJ === undefined ? rawSlot : Array.isArray(rawSlot) ? rawSlot[slotJ] : null;
+  const autoMark = typeof rawValue === "number" ? rawValue : null;
   const log = (submission.overrideLog ?? []).filter((entry) => entry.key === slotKey);
   const value = Number(partial);
   const valid = partial.trim() !== "" && Number.isFinite(value) && value >= 0 && value <= max && Math.round(value * 2) === value * 2;
@@ -266,6 +297,8 @@ function OverrideBar({ slotKey, max, earned, submission, disabled, onSet, t, loc
       {overridden !== undefined && <button type="button" className="button button-small button-outline" disabled={disabled} onClick={() => onSet(null)}>{t("Use automatic mark", "ارجع للدرجة الآلية")}</button>}
     </div>
     {overridden !== undefined && <p className="lx-hint lx-changed">{t("Marked by teacher", "درجة المدرّس")}: <strong>{fmt(overridden)}/{fmt(max)}</strong></p>}
+    {overridden !== undefined && autoMark !== null && autoMark !== overridden && <p className="lx-hint lx-replaces" role="status">
+      {t(`Your mark (${fmt(overridden)}) replaces the automatic mark (${fmt(autoMark)})`, `درجتك (${fmt(overridden)}) بتحل محل الدرجة الآلية (${fmt(autoMark)})`)}</p>}
     {log.length > 0 && <ul className="lx-log" aria-label={t("Changed by teacher", "غُيّرت بواسطة المدرّس")}>
       {log.map((entry, at) => <li key={at}>{t("Changed by teacher", "غُيّرت بواسطة المدرّس")}: <bdi>{entry.from === null ? "—" : fmt(entry.from)}</bdi> → <bdi>{entry.to === null ? "—" : fmt(entry.to)}</bdi>
         {" · "}<bdi>{entry.by ?? t("a teacher", "مدرّس")}</bdi>{" · "}<bdi>{when(locale, entry.at)}</bdi></li>)}
@@ -273,9 +306,11 @@ function OverrideBar({ slotKey, max, earned, submission, disabled, onSet, t, loc
   </div>;
 }
 
-export function GradeDesk({ locale, assignment, submissions, onGrade, onOverride, onAccept, focusId }: {
+export function GradeDesk({ locale, assignment, submissions, onGrade, onOverride, onAccept, onUnaccept, onSelect, focusId }: {
   locale: Locale; assignment: Assignment; submissions: Submission[]; onGrade: GradeHandler;
-  onOverride?: OverrideHandler; onAccept?: AcceptHandler;
+  onOverride?: OverrideHandler; onAccept?: AcceptHandler; onUnaccept?: UnacceptHandler;
+  /** Called with the id of the submission being looked at (the page remembers it across a refresh). */
+  onSelect?: (submissionId: string) => void;
   /** Submission to select and scroll into view (deep link from the student summary). */
   focusId?: string;
 }) {
@@ -326,6 +361,8 @@ export function GradeDesk({ locale, assignment, submissions, onGrade, onOverride
     root.current?.scrollIntoView({ block: "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId]);
+
+  useEffect(() => { if (current) onSelect?.(current); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [current]);
 
   const submission = subs.find((item) => item.id === current) ?? null;
   const position = current ? order.indexOf(current) : -1;
@@ -451,6 +488,29 @@ export function GradeDesk({ locale, assignment, submissions, onGrade, onOverride
     } finally { setWorking(false); }
   }
 
+  /** ✕ on an accepted wording: asks the server how many students would change, confirms, then re-marks them all. */
+  async function unaccept(index: number, wording: string) {
+    if (!submission || !onUnaccept || working) return;
+    const id = submission.id;
+    setWorking(true);
+    setNote(null);
+    try {
+      const preview = await onUnaccept(index, wording, true);
+      const ok = await confirmLeave({
+        title: t(`Remove "${wording}"?`, `إزالة "${wording}"؟`),
+        body: t(`${preview.changed} student${preview.changed === 1 ? "" : "s"} will be re-marked. Your own overrides and hand-given marks stay.`,
+          `${preview.changed === 1 ? "طالب واحد هيتعاد تصحيحه" : preview.changed === 2 ? "طالبين هيتعاد تصحيحهم" : preview.changed <= 10 ? `${preview.changed} طلاب هيتعاد تصحيحهم` : `${preview.changed} طالب هيتعاد تصحيحهم`}. تعديلاتك ودرجاتك اليدوية تبقى كما هي.`),
+        confirmLabel: t("Remove it", "أزلها"), cancelLabel: t("Cancel", "إلغاء"), tone: "danger",
+      });
+      if (!ok) return;
+      const result = await onUnaccept(index, wording, false);
+      if (result.submissions) setSubs(result.submissions);
+      setNote({ id, kind: "ok", text: t(`Removed. ${result.changed} submission${result.changed === 1 ? "" : "s"} re-marked.`, `تمت الإزالة. أُعيد تصحيح ${result.changed} تسليم.`) });
+    } catch (error) {
+      setNote({ id, kind: "error", text: friendlyError(error, t) });
+    } finally { setWorking(false); }
+  }
+
   function toggleAuto() {
     const next = !showAuto;
     setShowAuto(next);
@@ -561,6 +621,9 @@ export function GradeDesk({ locale, assignment, submissions, onGrade, onOverride
         </> : <span>{t("Older submission graded as a percentage", "تسليم قديم يُصحَّح كنسبة مئوية")}</span>}
         {minutes !== null && <span>{t("Time", "الوقت")} <strong>{minutes} {t("min", "د")}</strong></span>}
         <span className={pasteTotal ? "lx-flag" : undefined}>{pasteTotal ? t(`${pasteTotal} paste attempt${pasteTotal === 1 ? "" : "s"} blocked`, `تم منع ${pasteTotal} محاولة لصق`) : t("No paste attempts", "لا محاولات لصق")}</span>
+        {(submission.focusLeaves ?? 0) > 0 && <span className="lx-flag">{t(`Left the exam ${submission.focusLeaves} time${submission.focusLeaves === 1 ? "" : "s"}`, `غادر الامتحان ${arTimes(submission.focusLeaves ?? 0)}`)}
+          {(submission.focusAwayMs ?? 0) > 0 && <> · {awayText(submission.focusAwayMs ?? 0, t)} {t("away", "بعيداً")}</>}</span>}
+        {(submission.copyAttempts ?? 0) > 0 && <span className="lx-flag">{t(`${submission.copyAttempts} copy attempt${submission.copyAttempts === 1 ? "" : "s"} blocked`, `تم منع ${submission.copyAttempts} محاولة نسخ`)}</span>}
       </div>
 
       <form className="form lx-grade" onSubmit={(event) => { event.preventDefault(); void save(false); }}>
@@ -582,9 +645,15 @@ export function GradeDesk({ locale, assignment, submissions, onGrade, onOverride
               const earnedNow = earnedOf(submission.autoDetail?.[index]);
               const canAccept = !!onAccept && (question.kind === "complete" || question.kind === "rewrite" || question.kind === "punctuation")
                 && typeof given === "string" && given.trim() !== "" && earnedNow < questionMarks(question)
-                && !(question.kind === "rewrite" && !containsWord(given, question.word));
+                && !(question.kind === "rewrite" && !containsWord(given, question.word))
+                && !alreadyAccepted(question, given);
               return <li className="lx-card" key={index}><div className="lx-body">
                 <AutoRow question={question} answer={given} detail={submission.autoDetail?.[index]} index={index} locale={locale} t={t}
+                  wordings={(list, at) => <ul className="lx-wordings" aria-label={t("Accepted answers", "الإجابات المقبولة")}>
+                    {list.map((wording) => <li key={wording}><bdi dir="ltr">{wording}</bdi>
+                      {onUnaccept && <button type="button" className="lx-icon-sm" disabled={working || list.length <= 1}
+                        title={list.length <= 1 ? t("The last accepted answer cannot be removed", "آخر إجابة مقبولة لا يمكن حذفها") : t("Remove this accepted answer", "احذف هذه الإجابة المقبولة")}
+                        aria-label={`${t("Remove accepted answer", "احذف الإجابة المقبولة")} ${wording}`} onClick={() => void unaccept(at, wording)}><X size={13} aria-hidden /></button>}</li>)}</ul>}
                   controls={(key, max, earned) => <OverrideBar slotKey={key} max={max} earned={earned} submission={submission} disabled={working || !onOverride}
                     onSet={(marks) => void override(key, marks)} t={t} locale={locale} />}
                   accept={canAccept ? <button type="button" className="button button-small button-outline lx-accept" disabled={working} onClick={() => void acceptForAll(index)}>

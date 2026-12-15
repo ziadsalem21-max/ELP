@@ -270,3 +270,47 @@ export function canonical(value: unknown): string {
 }
 
 export const marksInput = z.record(z.string().regex(/^\d{1,2}(\.\d{1,2})?$/), z.number().min(0).max(100).multipleOf(0.5));
+
+type MarkDetail = number | null | (number | null)[];
+
+/**
+ * What a student gets back in the review (only once the review is visible). Built from the same whitelist as the paper
+ * (studentQuestion); the answer key (accepted / correct / model answers) is added only when the teacher ticked
+ * "Show correct answers in the review". Marks per part come from the automatic detail (with the teacher's overrides
+ * already applied) and from the teacher's own marks for hand-marked parts.
+ */
+export function reviewQuestions(
+  questions: Question[], answers: Answer[], detail: MarkDetail[], manual: Record<string, number> | null, showAnswers: boolean,
+) {
+  const hand = manual ?? {};
+  return questions.map((item, index) => {
+    const raw = detail[index];
+    const max = questionMarks(item);
+    const base = { index, ...studentQuestion(item) };
+    if (item.kind === "reading") {
+      const given = Array.isArray(answers[index]) ? answers[index] as Answer[] : [];
+      const parts = item.items.map((entry, at) => {
+        const part = Array.isArray(raw) ? raw[at] ?? hand[`${index}.${at}`] ?? null : hand[`${index}.${at}`] ?? null;
+        return {
+          answer: (given[at] ?? null) as Answer, earned: part, max: entry.marks,
+          ...(showAnswers ? { key: entry.kind === "mcq" ? { correct: entry.correct } : { model: entry.model ?? null } } : {}),
+        };
+      });
+      return { ...base, answer: answers[index] ?? null, max, earned: parts.reduce((sum, part) => sum + (part.earned ?? 0), 0), parts };
+    }
+    const earned = typeof raw === "number" ? raw : hand[String(index)] ?? null;
+    let key: Record<string, unknown> | undefined;
+    if (showAnswers) {
+      switch (item.kind) {
+        case "choice": key = { correctOption: item.correctOption }; break;
+        case "mcq": key = { correct: item.correct }; break;
+        case "complete": case "rewrite": key = { accepted: item.accepted }; break;
+        case "find_mistake": key = { accepted: item.accepted }; break;
+        case "punctuation": key = { accepted: [item.correct, ...(item.accepted ?? [])] }; break;
+        case "translation": case "novel": key = { model: item.model ?? null }; break;
+        default: key = undefined;
+      }
+    }
+    return { ...base, answer: answers[index] ?? null, max, earned, ...(key ? { key } : {}) };
+  });
+}

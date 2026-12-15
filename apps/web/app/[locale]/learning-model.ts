@@ -48,6 +48,61 @@ export type Assignment = {
   purgeAt?: string | null;
   submissionCount?: number;
   attemptCount?: number;
+  marksRelease?: ReleaseMode;
+  marksReleaseAt?: string | null;
+  reviewRelease?: ReleaseMode;
+  reviewReleaseAt?: string | null;
+  reviewShowAnswers?: boolean;
+  audience?: "everyone" | "limited";
+  audienceCount?: number;
+  retakeOf?: string | null;
+  releaseStats?: { total: number; marked: number; marksVisible: number; reviewVisible: number };
+};
+
+export type ReleaseMode = "now" | "at" | "manual";
+
+/**
+ * What a student gets for their own submission. Before the marks are released only the first group exists: the rest is
+ * never sent by the server, so every check must go through marksVisible (undefined is not "no marks yet").
+ */
+export type StudentSubmission = {
+  id: string;
+  assignmentId: string;
+  submittedAt: string;
+  startedAt: string | null;
+  marksVisible: boolean;
+  reviewVisible: boolean;
+  /** Countdown targets, present only while a scheduled release is still ahead. */
+  marksReleaseAt: string | null;
+  reviewReleaseAt: string | null;
+  autoScore?: number | null;
+  score?: number | null;
+  feedback?: string | null;
+  gradedAt?: string | null;
+  autoMarks?: number | null;
+  autoMax?: number | null;
+  totalMarks?: number | null;
+  autoDetail?: (number | null | (number | null)[])[] | null;
+  manualMarks?: Record<string, number> | null;
+  earnedMarks?: number | null;
+};
+
+/** One question of the student review: the student's projection plus their answer, marks per part and (optionally) the key. */
+export type ReviewItem = Question & {
+  index: number;
+  answer: Answer;
+  max: number;
+  earned: number | null;
+  parts?: { answer: Answer; earned: number | null; max: number; key?: { correct?: number; model?: string | null } }[];
+  key?: { correctOption?: number; correct?: number; accepted?: (string | { wrong: string; correction: string })[]; model?: string | null };
+};
+
+export type StudentReview = {
+  serverNow: string;
+  assignment: { id: string; kind: Assignment["kind"]; title: Copy; instructions: Copy };
+  submission: { id: string; submittedAt: string; score: number | null; earnedMarks: number | null; totalMarks: number | null; feedback: string | null };
+  showAnswers: boolean;
+  questions: ReviewItem[];
 };
 
 export type Submission = {
@@ -68,6 +123,15 @@ export type Submission = {
   manualMarks: Record<string, number> | null;
   earnedMarks: number | null;
   startedAt: string | null;
+  /** Teacher payload only: release state and exam-integrity signals. */
+  marksVisible?: boolean;
+  reviewVisible?: boolean;
+  needsMarking?: boolean;
+  marksReleasedAt?: string | null;
+  reviewReleasedAt?: string | null;
+  focusLeaves?: number;
+  focusAwayMs?: number;
+  copyAttempts?: number;
   /** Teacher payload only: overrides keyed "i" or "i.j", the automatic detail before them, and who changed what. */
   overrides?: Record<string, number>;
   rawAutoDetail?: (number | null | (number | null)[])[] | null;

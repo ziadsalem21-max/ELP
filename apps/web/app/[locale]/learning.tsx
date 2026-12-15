@@ -1,14 +1,15 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { ArchiveRestore, CheckCircle2, Trash2, Undo2, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ArchiveRestore, CheckCircle2, Lock, Trash2, Undo2, X } from "lucide-react";
 import { ApiError, get, post } from "../../lib/api";
 import { localized, type Locale } from "../../lib/content";
 import { useConfirm } from "./confirm-dialog";
+import { AccessPanel, ReleaseBar, RetakePanel } from "./learning-access";
 import { AssessmentBuilder, type AssessmentPayload } from "./learning-builder";
-import { StudentAssessment } from "./learning-exam";
+import { StudentAssessment, type Integrity } from "./learning-exam";
 import { GradeDesk } from "./learning-grade";
-import type { Answer, Assignment, Submission } from "./learning-model";
+import type { Answer, Assignment, StudentSubmission, Submission } from "./learning-model";
 import "./cms-editor.css";
 import "./learning.css";
 
@@ -28,10 +29,22 @@ type Ticket = {
   status: "open" | "closed";
   messages?: { id: string; sender: "student" | "teacher"; body: string }[];
 };
-export type LearningData = { announcements: Announcement[]; assignments: Assignment[]; submissions?: Submission[]; serverNow?: string };
+export type LearningData = { announcements: Announcement[]; assignments: Assignment[]; submissions?: StudentSubmission[]; serverNow?: string };
 
 const learning = "/api/v1/learning";
 const admin = "/api/v1/admin/learning";
+
+const LAST_KEY = "ziad-learning-last";
+type Last = { assignmentId: string; submissionId?: string };
+function rememberLast(value: Last) {
+  try { sessionStorage.setItem(LAST_KEY, JSON.stringify(value)); } catch { /* storage unavailable: nothing to restore */ }
+}
+function readLast(): Last | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(LAST_KEY) ?? "null");
+    return value && typeof value.assignmentId === "string" ? { assignmentId: value.assignmentId, submissionId: typeof value.submissionId === "string" ? value.submissionId : undefined } : null;
+  } catch { return null; }
+}
 
 function readCopy(data: FormData, prefix: string): Copy {
   return { en: String(data.get(`${prefix}-en`) ?? "").trim(), ar: String(data.get(`${prefix}-ar`) ?? "").trim() };
@@ -86,6 +99,8 @@ export function useStudentLearning(locale: Locale, enabled = true) {
   }, [locale, enabled]);
 
   const reload = () => get<LearningData>(learning).then(accept);
+  /** Re-reads the student's data, e.g. when a scheduled release time arrives. Errors are ignored: the next visit retries. */
+  const refresh = () => { void reload().catch(() => undefined); };
 
   async function start(item: Assignment) {
     setBusy(true);
@@ -102,13 +117,13 @@ export function useStudentLearning(locale: Locale, enabled = true) {
   }
 
   /** Resolves when the server accepted the answers; rejects so the exam view can show its own message. */
-  async function submit(item: Assignment, answers: Answer[], pasteAttempts: number[]) {
-    await post(`${learning}/assignments/${item.id}/submit`, { answers, pasteAttempts });
+  async function submit(item: Assignment, answers: Answer[], pasteAttempts: number[], signals: Integrity) {
+    await post(`${learning}/assignments/${item.id}/submit`, { answers, pasteAttempts, ...signals });
     await reload();
     setNotice(t("Answers submitted.", "تم تسليم الإجابات."));
   }
 
-  return { data, busy, notice, error, offset, start, submit };
+  return { data, busy, notice, error, offset, start, submit, refresh };
 }
 
 export function AnnouncementCard({ locale, item }: { locale: Locale; item: Announcement }) {
@@ -135,6 +150,7 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
   const [createOpen, setCreateOpen] = useState(false);
   const [createNonce, setCreateNonce] = useState(0);
   const [focus, setFocus] = useState<{ assignmentId: string; submissionId: string } | null>(null);
+  const restored = useRef(false);
   const [undoMessage, setUndoMessage] = useState<{ id: string; text: string } | null>(null);
   /** Server clock minus device clock, so the countdown follows the server even if the device clock is wrong. */
   const [offset, setOffset] = useState(0);
@@ -199,12 +215,32 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
           setOpened((before) => new Set(before).add(item.id));
           setFocus({ assignmentId: item.id, submissionId: wanted });
           setHighlight(item.id);
+          // The link is consumed: a refresh must not light it up again (the last-opened memory takes over).
+          const url = new URL(window.location.href);
+          url.searchParams.delete("submission");
+          window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+          rememberLast({ assignmentId: item.id, submissionId: wanted });
           return;
         }
       }
     })();
     return () => { live = false; };
   }, [teacher, data, focus]);
+
+  /** On refresh, reopen the assessment and submission that were open, without a highlight. */
+  useEffect(() => {
+    if (!teacher || !data || restored.current) return;
+    if (new URLSearchParams(window.location.search).get("submission")) return;
+    restored.current = true;
+    const last = readLast();
+    if (!last || !data.assignments.some((entry) => entry.id === last.assignmentId && !entry.deletedAt)) return;
+    setOpened((before) => new Set(before).add(last.assignmentId));
+    if (!last.submissionId) return;
+    void get<{ submissions: Submission[] }>(`${admin}/assignments/${last.assignmentId}/submissions`).then((result) => {
+      setSubmissions((previous) => ({ ...previous, [last.assignmentId]: result.submissions }));
+      if (result.submissions.some((entry) => entry.id === last.submissionId)) setFocus({ assignmentId: last.assignmentId, submissionId: last.submissionId! });
+    }).catch(() => undefined);
+  }, [teacher, data]);
 
   useEffect(() => {
     if (!highlight) return;
@@ -213,6 +249,13 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
     const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     node.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "center" });
   }, [highlight, data]);
+
+  /** The highlight is a pointer, not a state: it fades after about four seconds (the "Published" banner stays). */
+  useEffect(() => {
+    if (!highlight) return;
+    const timer = setTimeout(() => setHighlight(null), 4000);
+    return () => clearTimeout(timer);
+  }, [highlight]);
 
   function showPublished(id: string, year: number) {
     setBanner({ id, year });
@@ -312,8 +355,8 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
   }
 
   /** Resolves when the server accepted the answers; rejects so the exam view can show its own message. */
-  async function submitAnswers(item: Assignment, answers: Answer[], pasteAttempts: number[]) {
-    await post(`${learning}/assignments/${item.id}/submit`, { answers, pasteAttempts });
+  async function submitAnswers(item: Assignment, answers: Answer[], pasteAttempts: number[], signals: Integrity) {
+    await post(`${learning}/assignments/${item.id}/submit`, { answers, pasteAttempts, ...signals });
     await reload();
     setNotice(t("Answers submitted.", "تم تسليم الإجابات."));
   }
@@ -326,6 +369,25 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
   async function overrideMark(submission: Submission, key: string, marks: number | null) {
     const result = await post<{ submission: Submission }>(`${admin}/submissions/${submission.id}/override`, { key, marks });
     return result.submission;
+  }
+
+  /** Marks / review release for all marked, selected or everyone. Replaces the loaded submissions with the server's fresh ones. */
+  async function releaseResults(item: Assignment, what: "marks" | "review", action: "release" | "hide", target: "marked" | "selected" | "all", ids: string[]) {
+    const result = await post<{ changed: number; assignment: Assignment; submissions: Submission[] }>(
+      `${admin}/assignments/${item.id}/release`, { what, action, target, submissionIds: ids });
+    setSubmissions((before) => ({ ...before, [item.id]: result.submissions }));
+    await reload();
+    return { changed: result.changed };
+  }
+
+  async function removeAccepted(item: Assignment, index: number, wording: string, dryRun: boolean) {
+    const result = await post<{ changed: number; dryRun: boolean; assignment?: Assignment; submissions?: Submission[] }>(
+      `${admin}/assignments/${item.id}/unaccept-answer`, { index, wording, dryRun });
+    if (!result.dryRun && result.assignment && result.submissions) {
+      setData((before) => before ? { ...before, assignments: before.assignments.map((entry) => entry.id === item.id ? { ...entry, ...result.assignment } : entry) } : before);
+      setSubmissions((before) => ({ ...before, [item.id]: result.submissions! }));
+    }
+    return { changed: result.changed, submissions: result.submissions };
   }
 
   async function acceptAnswer(item: Assignment, submission: Submission, index: number) {
@@ -390,10 +452,13 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
         return <details className={`cms-course${highlight === item.id ? " lx-highlight" : ""}`} key={item.id} id={`lx-assess-${item.id}`}
           open={opened.has(item.id)} onToggle={(event) => {
             const isOpen = event.currentTarget.open;
+            if (teacher && isOpen) rememberLast({ assignmentId: item.id });
             setOpened((before) => { if (before.has(item.id) === isOpen) return before; const next = new Set(before); if (isOpen) next.add(item.id); else next.delete(item.id); return next; });
           }}>
           <summary>{item.title[locale]}{item.durationMinutes ? ` · ${item.durationMinutes} ${t("min", "د")}` : ""}
-            {teacher && <> <span className={`lx-chip ${item.publishedAt ? "lx-chip-ok" : ""}`}>{item.publishedAt ? t(`Published · Year ${item.year}`, `منشور · السنة ${item.year}`) : t(`Draft · Year ${item.year}`, `مسودة · السنة ${item.year}`)}</span></>}</summary>
+            {teacher && <> <span className={`lx-chip ${item.publishedAt ? "lx-chip-ok" : ""}`}>{item.publishedAt ? t(`Published · Year ${item.year}`, `منشور · السنة ${item.year}`) : t(`Draft · Year ${item.year}`, `مسودة · السنة ${item.year}`)}</span>
+            {item.audience === "limited" && <> <span className="lx-chip"><Lock size={12} aria-hidden />&nbsp;{t(`Limited · ${item.audienceCount ?? 0}`, `محدود · ${item.audienceCount ?? 0}`)}</span></>}
+            {item.retakeOf && <> <span className="lx-chip">{t("Retake", "إعادة")}</span></>}</>}</summary>
           <p className="learning-text">{item.instructions[locale]}</p>
           {item.dueAt && <p>{t("Deadline", "الموعد النهائي")} <bdi>{prettyDate(locale, item.dueAt)}</bdi></p>}
           {teacher ? <>
@@ -407,15 +472,29 @@ export function LearningPanel({ locale, teacher = false }: { locale: Locale; tea
               <button type="button" className="button button-outline lx-danger-button" disabled={busy} onClick={() => void remove(item)}><Trash2 size={16} aria-hidden />{t("Delete", "حذف")}</button>
             </div>
             {item.publishedAt && !untouched && <p className="lx-hint">{t("Publishing can no longer be undone because a student has started or submitted this.", "لا يمكن التراجع عن النشر لأن طالباً بدأ هذا التقييم أو سلّمه.")}</p>}
+            <AccessPanel key={`${item.id}-${item.audience}-${item.marksRelease}-${item.reviewRelease}-${item.reviewShowAnswers}-${item.marksReleaseAt}-${item.reviewReleaseAt}-${item.audienceCount}`}
+              locale={locale} item={item} all={data.assignments} now={Date.now() + offset}
+              onSaved={async (message) => { await reload(); setNotice(message); }} />
+            {item.publishedAt && <RetakePanel locale={locale} item={item} all={data.assignments} now={Date.now() + offset}
+              onCreated={async (created) => {
+                await reload();
+                setNotice(t("Retake created. It is limited to the students you chose.", "تم إنشاء الإعادة. هي متاحة للطلاب اللي اخترتهم بس."));
+                setHighlight(created.id);
+                setOpened((before) => new Set(before).add(created.id));
+              }} />}
+            {item.publishedAt && <ReleaseBar locale={locale} item={item} submissions={submissions[item.id]} all={data.assignments} now={Date.now() + offset}
+              onLoad={() => loadSubmissions(item.id)} onRelease={(what, action, target, ids) => releaseResults(item, what, action, target, ids)} />}
             {undoMessage?.id === item.id && <p role="alert" className="error">{undoMessage.text}</p>}
             {editing === item.id && <AssessmentBuilder locale={locale} busy={busy} initial={item}
               onSave={(payload) => updateAssessment(item.id, payload, !!item.publishedAt)} onCancel={() => setEditing(null)} />}
             {submissions[item.id]?.length === 0 && <p>{t("No submissions yet.", "لا توجد إجابات بعد.")}</p>}
             {submissions[item.id] && submissions[item.id].length > 0 && <GradeDesk locale={locale} assignment={item} submissions={submissions[item.id]} onGrade={grade} focusId={focus?.assignmentId === item.id ? focus.submissionId : undefined}
-              onOverride={overrideMark} onAccept={(submission, index) => acceptAnswer(item, submission, index)} />}
+              onOverride={overrideMark} onAccept={(submission, index) => acceptAnswer(item, submission, index)}
+              onUnaccept={(index, wording, dryRun) => removeAccepted(item, index, wording, dryRun)}
+              onSelect={(submissionId) => rememberLast({ assignmentId: item.id, submissionId })} />}
           </> : <StudentAssessment locale={locale} item={item} submission={completed} offset={offset} busy={busy}
             onStart={() => void action(async () => { await post(`${learning}/assignments/${item.id}/start`, {}); await reload(); })}
-            onSubmit={(answers, paste) => submitAnswers(item, answers, paste)} />}
+            onSubmit={(answers, paste, signals) => submitAnswers(item, answers, paste, signals)} />}
         </details>;
       })}
       {teacher && data.assignments.some((item) => item.deletedAt) && <details className="cms-course lx-deleted">

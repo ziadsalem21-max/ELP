@@ -27,7 +27,26 @@
 .mat-viewer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .mat-stage { position: relative; display: grid; place-items: center; overflow: hidden; border-radius: 8px; background: var(--paper); max-block-size: min(80vh, 900px); }
 .mat-stage img { display: block; max-inline-size: 100%; max-block-size: min(80vh, 900px); inline-size: auto; block-size: auto; object-fit: contain; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.mat-stage-open { position: relative; display: grid; place-items: center; padding: 0; border: 0; background: none; cursor: zoom-in; max-inline-size: 100%; }
+.mat-stage-open:focus-visible { outline: 3px solid var(--pen); outline-offset: -3px; }
+.mat-zoom-badge { position: absolute; inset-block-end: 8px; inset-inline-end: 8px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; background: rgb(4 8 20 / .72); color: #fff; font-size: .78rem; font-weight: 600; pointer-events: none; }
 .mat-pdf { inline-size: 100%; block-size: min(78vh, 900px); min-block-size: 360px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
 .mat-note { margin: 0; color: var(--muted); font-size: .8rem; }
+
+/* Full-screen zoom view. The dark backdrop matches the video player; the picture itself is the stamped copy. */
+.mat-zoom { position: fixed; inset: 0; z-index: 1000; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: rgb(4 8 20 / .985); color: #fff; }
+.mat-zoom-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; padding-block-start: max(8px, env(safe-area-inset-top)); }
+.mat-zoom-title { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .95rem; }
+.mat-zoom-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.mat-zoom-btn { display: inline-grid; place-items: center; inline-size: 44px; block-size: 44px; border: 0; border-radius: 12px; background: rgb(255 255 255 / .14); color: #fff; cursor: pointer; }
+.mat-zoom-btn:hover { background: rgb(255 255 255 / .26); }
+.mat-zoom-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.mat-zoom-level { min-inline-size: 3.6em; text-align: center; font-size: .85rem; font-variant-numeric: tabular-nums; color: rgb(255 255 255 / .82); }
+.mat-zoom-stage { position: relative; overflow: hidden; touch-action: none; cursor: zoom-in; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.mat-zoom-stage.mat-zoom-zoomed { cursor: grab; }
+.mat-zoom-stage.mat-zoom-dragging.mat-zoom-zoomed { cursor: grabbing; }
+.mat-zoom-stage img { position: absolute; inset: 0; margin: auto; display: block; max-inline-size: 100%; max-block-size: 100%; inline-size: auto; block-size: auto; object-fit: contain; transform-origin: center; will-change: transform; pointer-events: none; }
+.mat-zoom-hint { margin: 0; padding: 6px 12px; padding-block-end: max(6px, env(safe-area-inset-bottom)); text-align: center; font-size: .78rem; color: rgb(255 255 255 / .7); }
+@media (max-width: 560px) { .mat-zoom-hint { display: none; } .mat-zoom-level { display: none; } }
 
 @media (prefers-reduced-motion: reduce) { .mat-spin { animation: none; } }

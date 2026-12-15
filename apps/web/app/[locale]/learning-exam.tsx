@@ -2,33 +2,41 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, Clock, Hourglass, Timer } from "lucide-react";
+import Link from "next/link";
 import { ApiError } from "../../lib/api";
 import { localized, type Locale } from "../../lib/content";
 import { useConfirm } from "./confirm-dialog";
 import {
   blankAnswer, isAnswered, questionMarks, sectionLabel, splitGap, wordCount, writingLabel,
-  type Answer, type Assignment, type Question, type Submission,
+  type Answer, type Assignment, type Question, type StudentSubmission,
 } from "./learning-model";
 import "./learning.css";
 
 type Translate = (en: string, ar: string) => string;
 const GRACE_MS = 30_000;
+/** Exam-integrity signals gathered on the attempt screen. A signal for the teacher, never a penalty. */
+export type Integrity = { focusLeaves: number; focusAwayMs: number; copyAttempts: number };
+const noSignals: Integrity = { focusLeaves: 0, focusAwayMs: 0, copyAttempts: 0 };
 
 function storageKey(id: string) {
   return `ziad-exam:${id}`;
 }
-function loadDraft(item: Assignment): { answers: Answer[]; paste: number[] } {
-  const blank = { answers: item.questions.map(blankAnswer), paste: item.questions.map(() => 0) };
+function loadDraft(item: Assignment): { answers: Answer[]; paste: number[]; signals: Integrity } {
+  const blank = { answers: item.questions.map(blankAnswer), paste: item.questions.map(() => 0), signals: { ...noSignals } };
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey(item.id)) ?? "null");
     if (saved && Array.isArray(saved.answers) && saved.answers.length === item.questions.length) {
-      return { answers: saved.answers, paste: Array.isArray(saved.paste) && saved.paste.length === item.questions.length ? saved.paste : blank.paste };
+      const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
+      return {
+        answers: saved.answers, paste: Array.isArray(saved.paste) && saved.paste.length === item.questions.length ? saved.paste : blank.paste,
+        signals: { focusLeaves: count(saved.signals?.focusLeaves), focusAwayMs: count(saved.signals?.focusAwayMs), copyAttempts: count(saved.signals?.copyAttempts) },
+      };
     }
   } catch { /* storage unavailable or corrupt: start blank */ }
   return blank;
 }
-function saveDraft(id: string, answers: Answer[], paste: number[]) {
-  try { sessionStorage.setItem(storageKey(id), JSON.stringify({ answers, paste })); } catch { /* private mode: no autosave */ }
+function saveDraft(id: string, answers: Answer[], paste: number[], signals: Integrity) {
+  try { sessionStorage.setItem(storageKey(id), JSON.stringify({ answers, paste, signals })); } catch { /* private mode: no autosave */ }
 }
 function clearDraft(id: string) {
   try { sessionStorage.removeItem(storageKey(id)); } catch { /* ignore */ }
@@ -239,14 +247,38 @@ function QuestionView({ item, no, index, answer, onAnswer, onBlocked, locale, t 
   }
 }
 
-function ExamPaper({ locale, item, offset, onSubmit }: {
-  locale: Locale; item: Assignment; offset: number; onSubmit: (answers: Answer[], paste: number[]) => Promise<void>;
+const stamp = (locale: Locale, ms: number) => new Intl.DateTimeFormat(locale === "ar" ? "ar-EG" : "en-GB", {
+  day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo",
+}).format(ms);
+
+/** Faint, click-through overlay with the student's ID and the time, so a photo of the screen can be traced. */
+function ExamWatermark({ locale, publicId, offset }: { locale: Locale; publicId: string; offset: number }) {
+  const [now, setNow] = useState(() => Date.now() + offset);
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now() + offset), 30_000);
+    return () => clearInterval(id);
+  }, [offset]);
+  const text = `${publicId} · ${stamp(locale, now)}`;
+  return <div className="lx-watermark" aria-hidden="true"><div>{Array.from({ length: 160 }, (_, at) => <span key={at} dir="ltr">{text}</span>)}</div></div>;
+}
+
+const inField = (target: EventTarget | null) => {
+  const node = target instanceof Node ? (target instanceof Element ? target : target.parentElement) : null;
+  return !!node?.closest("input, textarea, select, [contenteditable='true']");
+};
+
+function ExamPaper({ locale, item, offset, publicId, onSubmit }: {
+  locale: Locale; item: Assignment; offset: number; publicId?: string | null;
+  onSubmit: (answers: Answer[], paste: number[], signals: Integrity) => Promise<void>;
 }) {
   const t: Translate = (en, ar) => localized(locale, en, ar);
   const [confirm, dialog] = useConfirm();
   const [draft] = useState(() => loadDraft(item));
   const [answers, setAnswers] = useState<Answer[]>(draft.answers);
   const [paste, setPaste] = useState<number[]>(draft.paste);
+  const signals = useRef<Integrity>(draft.signals);
+  const awaySince = useRef<number | null>(null);
+  const latest = useRef({ answers: draft.answers, paste: draft.paste });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const deadline = item.durationMinutes && item.attempt?.deadlineAt ? Date.parse(item.attempt.deadlineAt) : null;
@@ -258,7 +290,42 @@ function ExamPaper({ locale, item, offset, onSubmit }: {
   const remaining = deadline === null ? null : deadline - now;
   const seconds = remaining === null ? null : Math.max(0, Math.ceil(remaining / 1000));
 
-  useEffect(() => { saveDraft(item.id, answers, paste); }, [item.id, answers, paste]);
+  latest.current = { answers, paste };
+  useEffect(() => { saveDraft(item.id, answers, paste, signals.current); }, [item.id, answers, paste]);
+  const snapshot = useCallback((): Integrity => ({
+    focusLeaves: signals.current.focusLeaves,
+    focusAwayMs: signals.current.focusAwayMs + (awaySince.current === null ? 0 : Date.now() - awaySince.current),
+    copyAttempts: signals.current.copyAttempts,
+  }), []);
+
+  useEffect(() => {
+    // Leaving the exam tab: counted once per departure, with the time spent away. The paper itself cannot be copied or printed.
+    const persist = () => saveDraft(item.id, latest.current.answers, latest.current.paste, signals.current);
+    const away = () => { if (awaySince.current === null) { awaySince.current = Date.now(); signals.current.focusLeaves += 1; persist(); } };
+    const back = () => {
+      if (awaySince.current !== null) { signals.current.focusAwayMs += Date.now() - awaySince.current; awaySince.current = null; persist(); }
+    };
+    const visibility = () => (document.visibilityState === "hidden" ? away() : back());
+    const block = (event: Event) => {
+      if (inField(event.target)) return;
+      event.preventDefault();
+      if (event.type === "copy" || event.type === "cut") { signals.current.copyAttempts += 1; persist(); }
+    };
+    const printed = () => { signals.current.copyAttempts += 1; persist(); };
+    window.addEventListener("blur", away);
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("beforeprint", printed);
+    const blocked = ["copy", "cut", "contextmenu", "dragstart", "selectstart"] as const;
+    blocked.forEach((name) => document.addEventListener(name, block));
+    return () => {
+      window.removeEventListener("blur", away);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("beforeprint", printed);
+      blocked.forEach((name) => document.removeEventListener(name, block));
+    };
+  }, [item.id]);
   useEffect(() => {
     if (deadline === null) return;
     const id = setInterval(() => setNow(Date.now() + offset), 1000);
@@ -282,7 +349,7 @@ function ExamPaper({ locale, item, offset, onSubmit }: {
     setSubmitting(true);
     setError("");
     try {
-      await onSubmit(answers, paste);
+      await onSubmit(answers, paste, snapshot());
       clearDraft(item.id);
     } catch (failure) {
       busy.current = false;
@@ -299,7 +366,7 @@ function ExamPaper({ locale, item, offset, onSubmit }: {
       setSubmitting(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [answers, paste, item.id, onSubmit, locale]);
+  }, [answers, paste, item.id, onSubmit, locale, snapshot]);
 
   useEffect(() => {
     if (remaining !== null && remaining <= 0 && !auto.current) {
@@ -326,7 +393,10 @@ function ExamPaper({ locale, item, offset, onSubmit }: {
   let part = 0;
   let last = "";
   const urgent = seconds !== null && seconds <= 300;
-  return <div className="lx-paper">
+  return <>
+    <p className="lx-print-note">{t("This exam cannot be printed.", "لا يمكن طباعة هذا الامتحان.")}</p>
+  <div className="lx-paper lx-secure">
+    {publicId && <ExamWatermark locale={locale} publicId={publicId} offset={offset} />}
     {dialog}
     <div className="lx-sticky">
       <div className="lx-sticky-main">
@@ -339,7 +409,8 @@ function ExamPaper({ locale, item, offset, onSubmit }: {
     </div>
     <p className="lx-meta">{t("Total", "المجموع")}: {item.totalMarks} {t("marks", "درجة")}
       {item.durationMinutes ? <> · <Clock size={14} aria-hidden /> {item.durationMinutes} {t("minutes", "دقيقة")}</> : null}
-      {" · "}{t("Answers are saved on this device as you type.", "تُحفظ إجاباتك على هذا الجهاز أثناء الكتابة.")}</p>
+      {" · "}{t("Answers are saved on this device as you type.", "تُحفظ إجاباتك على هذا الجهاز أثناء الكتابة.")}
+      {" · "}{t("Leaving this tab and copying the questions are recorded for your teacher.", "مغادرة هذه الصفحة ونسخ الأسئلة بيتسجّلوا للمدرّس.")}</p>
     <form className="lx-form" onSubmit={(event) => { event.preventDefault(); void manualSubmit(); }}>
       {item.questions.map((question, index) => {
         const group = groupFor(question, t);
@@ -359,7 +430,8 @@ function ExamPaper({ locale, item, offset, onSubmit }: {
         <button className="button button-primary" disabled={submitting}>{submitting ? t("Submitting…", "جاري التسليم…") : t("Submit answers", "سلّم الإجابات")}</button>
       </div>
     </form>
-  </div>;
+  </div>
+  </>;
 }
 
 function StartPanel({ locale, item, busy, onStart }: { locale: Locale; item: Assignment; busy: boolean; onStart: () => void }) {
@@ -377,17 +449,52 @@ function StartPanel({ locale, item, busy, onStart }: { locale: Locale; item: Ass
   </div>;
 }
 
-function ResultView({ locale, item, submission }: { locale: Locale; item: Assignment; submission: Submission }) {
+/** Counts down to a scheduled release; asks the page to reload when the moment arrives. */
+function ReleaseCountdown({ at, offset, onElapsed, locale }: { at: string; offset: number; onElapsed: () => void; locale: Locale }) {
   const t: Translate = (en, ar) => localized(locale, en, ar);
-  const graded = submission.score !== null;
-  const hasMarks = submission.totalMarks !== null;
+  const [now, setNow] = useState(() => Date.now() + offset);
+  const fired = useRef(false);
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now() + offset), 1000);
+    return () => clearInterval(id);
+  }, [offset]);
+  const left = Math.max(0, Math.ceil((Date.parse(at) - now) / 1000));
+  useEffect(() => {
+    if (left === 0 && !fired.current) { fired.current = true; setTimeout(onElapsed, 800); }
+  }, [left, onElapsed]);
+  const days = Math.floor(left / 86_400);
+  const rest = left % 86_400;
+  const clockText = [Math.floor(rest / 3600), Math.floor((rest % 3600) / 60), rest % 60].map((n) => String(n).padStart(2, "0")).join(":");
+  return <span className="lx-countdown" dir="ltr" aria-label={t("Time left", "الوقت المتبقي")}>{days > 0 ? `${days}${t("d", "ي")} ` : ""}{clockText}</span>;
+}
+
+const whenLong = (locale: Locale, value: string) => new Intl.DateTimeFormat(locale === "ar" ? "ar-EG" : "en-GB", {
+  dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Cairo",
+}).format(new Date(value));
+
+function ResultView({ locale, item, submission, offset, onReload }: {
+  locale: Locale; item: Assignment; submission: StudentSubmission; offset: number; onReload: () => void;
+}) {
+  const t: Translate = (en, ar) => localized(locale, en, ar);
+  const submitted = <p><CheckCircle2 size={18} aria-hidden /> <strong>{t("Submitted", "تم التسليم")} ✓</strong></p>;
+  // Until the marks are released the student sees only this: no score, automatic marks, per-question chips or feedback.
+  if (!submission.marksVisible) {
+    return <div className="lx-result">
+      {submitted}
+      {submission.marksReleaseAt
+        ? <p className="lx-wait"><Hourglass size={16} aria-hidden /> {t("Your results will appear on", "نتيجتك هتظهر يوم")} <bdi>{whenLong(locale, submission.marksReleaseAt)}</bdi> · <ReleaseCountdown at={submission.marksReleaseAt} offset={offset} onElapsed={onReload} locale={locale} /></p>
+        : <p className="lx-wait"><Hourglass size={16} aria-hidden /> {t("Your teacher will release your results.", "المدرّس هيفتح نتيجتك.")}</p>}
+    </div>;
+  }
+  const graded = submission.score != null;
+  const hasMarks = submission.totalMarks != null;
   return <div className="lx-result">
-    <p><CheckCircle2 size={18} aria-hidden /> <strong>{t("Submitted", "تم التسليم")}</strong></p>
+    {submitted}
     {graded
-      ? <p className="lx-score">{t("Score", "الدرجة")}: <strong>{hasMarks && submission.earnedMarks !== null ? `${submission.earnedMarks}/${submission.totalMarks}` : `${submission.score}/100`}</strong></p>
-      : submission.autoMarks !== null && submission.autoMax !== null
+      ? <p className="lx-score">{t("Score", "الدرجة")}: <strong>{hasMarks && submission.earnedMarks != null ? `${submission.earnedMarks}/${submission.totalMarks}` : `${submission.score}/100`}</strong></p>
+      : submission.autoMarks != null && submission.autoMax != null
         ? <p>{t("Auto-graded so far", "الدرجة الآلية حتى الآن")}: <strong>{submission.autoMarks}/{submission.autoMax}</strong>. {t("Your teacher will mark the written parts.", "المدرّس هيصحح الأجزاء المكتوبة.")}</p>
-        : submission.autoScore !== null ? <p>{t("Automatic score", "الدرجة الآلية")}: {submission.autoScore}/100</p> : null}
+        : submission.autoScore != null ? <p>{t("Automatic score", "الدرجة الآلية")}: {submission.autoScore}/100</p> : null}
     {submission.autoDetail && <ul className="lx-chips" aria-label={t("Result per question", "النتيجة لكل سؤال")}>
       {item.questions.map((question, index) => {
         // Hand-marked parts (novel, writing, reading short answers) are null in the automatic detail; the teacher's marks fill them in.
@@ -400,16 +507,21 @@ function ResultView({ locale, item, submission }: { locale: Locale; item: Assign
           <span>{index + 1}</span>{pending ? t("pending", "قيد التصحيح") : `${earned}/${questionMarks(question)}`}</li>;
       })}
     </ul>}
-    {submission.feedback && <p className="learning-text">{submission.feedback}</p>}
+    {submission.feedback && <p className="learning-text" dir="auto">{submission.feedback}</p>}
+    {submission.reviewVisible
+      ? <p><Link className="button button-primary" href={`/${locale}/learn/assignments/${item.id}/review`}>{t("Review your answers", "راجع إجاباتك")}</Link></p>
+      : submission.reviewReleaseAt
+        ? <p className="lx-wait"><Hourglass size={16} aria-hidden /> {t("The review of your answers opens on", "مراجعة إجاباتك هتفتح يوم")} <bdi>{whenLong(locale, submission.reviewReleaseAt)}</bdi> · <ReleaseCountdown at={submission.reviewReleaseAt} offset={offset} onElapsed={onReload} locale={locale} /></p>
+        : <p className="lx-hint">{t("The review of your answers will open when your teacher releases it.", "مراجعة إجاباتك هتفتح لما المدرّس يفتحها.")}</p>}
   </div>;
 }
 
-export function StudentAssessment({ locale, item, submission, offset, busy, onStart, onSubmit }: {
-  locale: Locale; item: Assignment; submission?: Submission; offset: number; busy: boolean;
-  onStart: () => void; onSubmit: (answers: Answer[], paste: number[]) => Promise<void>;
+export function StudentAssessment({ locale, item, submission, offset, busy, publicId, onStart, onSubmit, onReload }: {
+  locale: Locale; item: Assignment; submission?: StudentSubmission; offset: number; busy: boolean; publicId?: string | null;
+  onStart: () => void; onSubmit: (answers: Answer[], paste: number[], signals: Integrity) => Promise<void>; onReload?: () => void;
 }) {
   const t: Translate = (en, ar) => localized(locale, en, ar);
-  if (submission) return <ResultView locale={locale} item={item} submission={submission} />;
+  if (submission) return <ResultView locale={locale} item={item} submission={submission} offset={offset} onReload={onReload ?? (() => window.location.reload())} />;
   const clockNow = Date.now() + offset;
   if (item.dueAt && Date.parse(item.dueAt) <= clockNow) return <p>{t("The deadline has passed.", "انتهى وقت التسليم.")}</p>;
   if (item.questionsHidden) return <StartPanel locale={locale} item={item} busy={busy} onStart={onStart} />;
@@ -417,5 +529,5 @@ export function StudentAssessment({ locale, item, submission, offset, busy, onSt
   if (ends !== null && ends + GRACE_MS <= clockNow) {
     return <p role="alert" className="error">{t("Your time for this assessment has ended, so it can no longer be submitted.", "انتهى وقتك في هذا التقييم فلا يمكن تسليمه الآن.")}</p>;
   }
-  return <ExamPaper locale={locale} item={item} offset={offset} onSubmit={onSubmit} />;
+  return <ExamPaper locale={locale} item={item} offset={offset} publicId={publicId} onSubmit={onSubmit} />;
 }

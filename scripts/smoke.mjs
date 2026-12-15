@@ -676,6 +676,7 @@ const assignment = (await json(await teacher(`${teachingPath}/assignments`, { bo
   year: 1, kind: "quiz", title: bilingual("Studio vocabulary", "مفردات الاستوديو"),
   instructions: bilingual("Choose the correct word.", "اختر الكلمة الصحيحة."),
   dueAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  marksRelease: "now", // round 4: new assessments are held by default; this block checks the results themselves
   questions: [
     { kind: "choice", prompt: bilingual("Select the noun.", "اختر الاسم."), options: [bilingual("Book", "كتاب"), bilingual("Read", "اقرأ")], correctOption: 0 },
     { kind: "text", prompt: bilingual("Write a sentence.", "اكتب جملة.") },
@@ -732,7 +733,7 @@ const paper = () => [
 const paperKinds = ["mcq", "complete", "find_mistake", "punctuation", "translation", "writing", "reading"];
 const makeAssessment = async (title, extra, questions = paper()) => (await json(await teacher(`${teachingPath}/assignments`, { body: {
   year: 1, kind: "exam", title: bilingual(title, title), instructions: bilingual("Answer every question.", "أجب عن كل الأسئلة."),
-  questions, publish: true, ...extra,
+  questions, publish: true, marksRelease: "now", ...extra, // round 4: results held by default; the round 4 block below covers the held default
 } }), `Create ${title}`, [201])).assignment;
 const secrets = new Set(["correct", "correctOption", "accepted", "model", "correctAnswer"]);
 const leakedText = (value) => /zz-accept-alt|MODEL-TRANSLATION|MODEL-SHORT/.test(JSON.stringify(value));
@@ -793,7 +794,7 @@ assert.equal(examSheet.autoScore, 100);
 assert.equal(examSheet.score, null, "Written parts wait for the teacher");
 assert.equal(examSheet.earnedMarks, null);
 assert.deepEqual(examSheet.autoDetail, [1, 1, 2, 1, null, null, [1, null]]);
-assert.deepEqual(examSheet.pasteAttempts, pasted);
+assert.equal(examSheet.pasteAttempts, undefined, "Round 4: paste counts are an integrity signal, they reach the teacher only (checked below)");
 assert.equal((await json(await student(submitPath(timed), { body: { answers: goodAnswers, pasteAttempts: pasted } }), "Identical resubmission")).submission.id, examSheet.id);
 assert.equal((await student(submitPath(timed), { body: { answers: wrongAnswers } })).status, 409, "A submission cannot be changed");
 
@@ -802,7 +803,8 @@ assert.equal(missed.autoMarks, 0, "Wrong objective answers score zero");
 assert.equal(missed.autoMax, 6);
 assert.equal(missed.autoScore, 0);
 assert.deepEqual(missed.autoDetail, [0, 0, 0, 0, null, null, [0, null]]);
-assert.deepEqual(missed.pasteAttempts, [0, 0, 0, 0, 0, 0, 0], "No paste attempts are recorded as zero");
+assert.equal(missed.pasteAttempts, undefined, "Round 4: the student reply carries no integrity signals");
+assert.deepEqual((await json(await teacher(`${teachingPath}/assignments/${untimed.id}/submissions`), "Teacher sees the untimed sheets")).submissions.find((entry) => entry.id === missed.id).pasteAttempts, [0, 0, 0, 0, 0, 0, 0], "No paste attempts are recorded as zero");
 
 const seen = (await json(await teacher(`${teachingPath}/assignments/${timed.id}/submissions`), "Teacher sees the exam sheets")).submissions.find((entry) => entry.id === examSheet.id);
 assert.deepEqual(seen.pasteAttempts, pasted, "Blocked paste attempts reach the teacher");
@@ -839,7 +841,7 @@ const round3 = {};
   }, headers: { "Idempotency-Key": randomUUID() } }), `Grant ${person.name}`, [200, 201]);
   const s1 = await enroll("Round Three One", courses[0]), s2 = await enroll("Round Three Two", courses[0]), s3 = await enroll("Round Three Three", courses[0]);
   for (const person of [s1, s2, s3]) await grantYear1(person);
-  const head = { year: 1, kind: "quiz", title: bilingual("Round 3 unit test", "اختبار الجولة الثالثة"), instructions: bilingual("Answer all.", "أجب عن الكل.") };
+  const head = { year: 1, kind: "quiz", marksRelease: "now", title: bilingual("Round 3 unit test", "اختبار الجولة الثالثة"), instructions: bilingual("Answer all.", "أجب عن الكل.") };
   const questions = [
     { kind: "complete", prompt: "She ...... to school every day.", accepted: ["goes"], marks: 1 },
     { kind: "rewrite", prompt: "It is a pity that he didn't come.", word: "regret", accepted: ["I regret that he didn't come"], marks: 2 },
@@ -1006,6 +1008,176 @@ const round3 = {};
   // The page the teacher opens is server-rendered behind the same guard.
   { const page = await guest(`/en/teacher/students/${s1.publicId}`); assert(page.status < 500 && !(await page.text()).includes(s1.name), "The summary page shell holds no student data for a guest"); }
   console.log("PASS student summary: progress, grades, tickets and access in one response; no payment reference or receipt data; students 403, guests 401, unknown ID 404");
+}
+
+// ---- Round 4 -------------------------------------------------------------------------------------------------------
+// Results held until the teacher releases them (owner decision Q1), two independent switches with countdown (Q2), the review
+// with or without the correct answers (Q3), classroom-style release to all marked / selected students / hide again,
+// limited access + retake (Q4), exam-integrity counters that only the teacher receives (Q5) and removing an accepted wording.
+{
+  const A4 = teachingPath, L4 = learningPath;
+  const { s1, s2, s3 } = round3;
+  const s4 = await enroll("Round Four Four", courses[0]);
+  const s5 = await enroll("Round Four Five", courses[1]);
+  for (const [person, course] of [[s4, courses[0]], [s5, courses[1]]]) {
+    await json(await teacher(`${api}/admin/payments/in-person`, { body: {
+      publicId: person.publicId, courseId: course.id, expectedPriceMinor: course.priceMinor, reference: "round 4 smoke",
+    }, headers: { "Idempotency-Key": randomUUID() } }), `Grant ${person.name}`, [200, 201]);
+  }
+  const pick = async (person, year) => (await json(await teacher(`${A4}/students?year=${year}&q=${encodeURIComponent(person.publicId)}`), `Picker ${person.name}`))
+    .students.find((entry) => entry.publicId === person.publicId).userId;
+  for (const [person, year] of [[s1, 1], [s2, 1], [s3, 1], [s4, 1], [s5, 2]]) person.userId = await pick(person, year);
+
+  const RESULT_KEYS = new Set(["score", "autoScore", "autoMarks", "autoMax", "autoDetail", "manualMarks", "earnedMarks", "feedback", "gradedAt", "answers",
+    "pasteAttempts", "focusLeaves", "focusAwayMs", "copyAttempts", "overrides", "rawAutoDetail", "marksReleasedAt", "reviewReleasedAt", "accepted", "model", "correct", "correctOption"]);
+  const SECRET_TEXT = /R4KEYPOINTS|R4SHORTMODEL/;
+  const HIDDEN_SHAPE = ["assignmentId", "id", "marksReleaseAt", "marksVisible", "reviewReleaseAt", "reviewVisible", "startedAt", "submittedAt"];
+  const sortedKeys = (value) => Object.keys(value).sort();
+  const head4 = { year: 1, kind: "quiz", title: bilingual("Round 4 unit test", "اختبار الجولة الرابعة"), instructions: bilingual("Answer all.", "أجب عن الكل.") };
+  const paper4 = [
+    { kind: "complete", prompt: "She ...... to school every day.", accepted: ["goes"], marks: 1 },
+    { kind: "mcq", prompt: "Pick one", options: ["a", "b", "c"], correct: 1, marks: 1 },
+    { kind: "novel", prompt: "Why does the hero leave the village?", novel: "The Pearl", model: "R4KEYPOINTS poverty, greed", marks: 3 },
+    { kind: "reading", passage: "Tom has a dog.", items: [{ kind: "mcq", prompt: "Has Tom a dog?", options: ["yes", "no"], correct: 0, marks: 1 }, { kind: "short", prompt: "Name?", model: "R4SHORTMODEL", marks: 1 }] },
+  ];
+  const create4 = async (extra = {}, title = "Round 4 unit test", questions = paper4) => (await json(await teacher(`${A4}/assignments`, {
+    body: { ...head4, title: bilingual(title, title), questions, publish: true, ...extra }, headers: { "Idempotency-Key": randomUUID() } }), `Create ${title}`, [201])).assignment;
+  const mineOf = async (person, id) => (await json(await person.request(L4), "Student list")).submissions.find((entry) => entry.assignmentId === id);
+  const submit4 = async (person, id, answers, extra = {}) => (await json(await person.request(`${L4}/assignments/${id}/submit`, { body: { answers, ...extra } }), "Submit", [200, 201])).submission;
+  const teacherRows4 = async (id) => (await json(await teacher(`${A4}/assignments/${id}/submissions`), "Teacher rows")).submissions;
+  const releaseCall = (id, what, action, target, submissionIds) => teacher(`${A4}/assignments/${id}/release`, { body: { what, action, target, ...(submissionIds ? { submissionIds } : {}) } });
+  const settingsCall = (id, body) => teacher(`${A4}/assignments/${id}/settings`, { body });
+
+  // 1. The default is "held": nothing but "Submitted" reaches a student, in any payload.
+  const held = await create4();
+  assert.equal(held.marksRelease, "manual"); assert.equal(held.reviewRelease, "manual"); assert.equal(held.reviewShowAnswers, true);
+  assert.equal(held.audience, "everyone"); assert.equal(held.retakeOf, null);
+  const answers1 = ["goes", 1, "He is poor.", [0, "Tom"]], answers2 = ["walks", 0, "greed", [1, "x"]], answers3 = ["goes", 1, "..", [0, ""]];
+  const sub1 = await submit4(s1, held.id, answers1), sub2 = await submit4(s2, held.id, answers2), sub3 = await submit4(s3, held.id, answers3);
+  assert.deepEqual(sortedKeys(sub1), HIDDEN_SHAPE, "The submit reply is a whitelist: only 'Submitted'");
+  const heldList = await json(await s1.request(L4), "Student list while held");
+  assert.deepEqual(sortedKeys(heldList.submissions.find((entry) => entry.assignmentId === held.id)), HIDDEN_SHAPE);
+  assert.deepEqual(keysFound(heldList.submissions.filter((entry) => entry.assignmentId === held.id), RESULT_KEYS), [], "No score, mark, detail, feedback or key anywhere in the held submission");
+  assert(!JSON.stringify(heldList).includes("R4KEYPOINTS"), "No model answer in the list");
+  assert.equal((await s1.request(`${L4}/submissions/${sub1.id}/review`)).status, 403, "No review while held");
+  await json(await teacher(`${A4}/submissions/${sub1.id}/grade`, { body: { marks: { 2: 3, "3.1": 1 }, feedback: "Well done" } }), "Grade the first student");
+  assert.deepEqual(sortedKeys(await mineOf(s1, held.id)), HIDDEN_SHAPE, "Marking alone does not release anything");
+  const item0 = (await json(await teacher(A4), "Teacher list")).assignments.find((entry) => entry.id === held.id);
+  assert.deepEqual(item0.releaseStats, { total: 3, marked: 1, marksVisible: 0, reviewVisible: 0 });
+
+  // 2. Classroom-style release: to everyone already marked, to selected students, then hide again.
+  for (const bad of [["marks", "release", "all"], ["marks", "hide", "marked"], ["marks", "release", "selected", []], ["marks", "release", "selected", [randomUUID()]]]) {
+    assert.equal((await releaseCall(held.id, ...bad)).status, 422, `Bad release ${JSON.stringify(bad)}`);
+  }
+  assert.equal((await s1.request(`${A4}/assignments/${held.id}/release`, { body: { what: "marks", action: "release", target: "marked" } })).status, 403);
+  assert.equal((await json(await releaseCall(held.id, "marks", "release", "marked"), "Release to all marked")).changed, 1);
+  const shown = await mineOf(s1, held.id);
+  assert.equal(shown.marksVisible, true); assert.equal(shown.reviewVisible, false);
+  assert.equal(shown.score, 100); assert.equal(shown.earnedMarks, 7); assert.equal(shown.feedback, "Well done");
+  assert.deepEqual(sortedKeys(await mineOf(s2, held.id)), HIDDEN_SHAPE, "A student who is not marked stays hidden");
+  await json(await teacher(`${A4}/submissions/${sub2.id}/grade`, { body: { marks: { 2: 1, "3.1": 0 }, feedback: "Try again" } }), "Grade the second student");
+  assert.deepEqual(sortedKeys(await mineOf(s2, held.id)), HIDDEN_SHAPE, "Marked later under 'when I release' stays hidden");
+  assert.equal((await json(await releaseCall(held.id, "marks", "release", "selected", [sub2.id]), "Release to selected")).changed, 1);
+  assert.equal((await mineOf(s2, held.id)).score, 14); assert.equal((await mineOf(s3, held.id)).marksVisible, false);
+  await json(await releaseCall(held.id, "marks", "hide", "selected", [sub2.id]), "Hide again for one student");
+  assert.equal((await mineOf(s2, held.id)).marksVisible, false); assert.equal((await mineOf(s1, held.id)).marksVisible, true);
+
+  // 3. The review: own submission only, never before everything is marked, correct answers only when the switch is on.
+  assert.equal((await settingsCall(held.id, { marksRelease: "at", reviewRelease: "manual", reviewShowAnswers: true, audience: "everyone" })).status, 422, "'at' needs a date");
+  await json(await settingsCall(held.id, { marksRelease: "now", reviewRelease: "now", reviewShowAnswers: true, audience: "everyone" }), "Open both switches");
+  assert.equal((await mineOf(s3, held.id)).marksVisible, true); assert.equal((await mineOf(s3, held.id)).reviewVisible, false, "An unmarked hand-marked part blocks the review");
+  assert.equal((await s3.request(`${L4}/submissions/${sub3.id}/review`)).status, 403);
+  const review = await json(await s1.request(`${L4}/submissions/${sub1.id}/review`), "Review with answers");
+  assert.equal(review.showAnswers, true);
+  assert.deepEqual(review.questions[0].key.accepted, ["goes"]); assert.equal(review.questions[1].key.correct, 1);
+  assert.equal(review.questions[2].key.model, "R4KEYPOINTS poverty, greed"); assert.equal(review.questions[3].parts[1].key.model, "R4SHORTMODEL");
+  assert.equal(review.questions[2].earned, 3); assert.equal(review.submission.feedback, "Well done");
+  assert.equal((await s2.request(`${L4}/submissions/${sub1.id}/review`)).status, 404, "Someone else's review");
+  assert.equal((await s1.request(`${L4}/submissions/${randomUUID()}/review`)).status, 404);
+  await json(await settingsCall(held.id, { marksRelease: "now", reviewRelease: "now", reviewShowAnswers: false, audience: "everyone" }), "Hide the correct answers");
+  const bare = await json(await s1.request(`${L4}/submissions/${sub1.id}/review`), "Review without answers");
+  assert.equal(bare.showAnswers, false);
+  const bareText = JSON.stringify(bare);
+  for (const leak of ['"key"', "R4KEYPOINTS", "R4SHORTMODEL", '"accepted"', '"correct"', '"model"']) assert(!bareText.includes(leak), `The review leaks ${leak}`);
+  assert.equal(bare.questions[2].earned, 3);
+  // The review can never be visible while the marks are hidden.
+  const reviewFirst = await create4({ marksRelease: "manual", reviewRelease: "now" }, "Round 4 review first", [paper4[1]]);
+  const rf = await submit4(s1, reviewFirst.id, [1]);
+  assert.deepEqual(sortedKeys(rf), HIDDEN_SHAPE);
+  assert.equal((await s1.request(`${L4}/submissions/${rf.id}/review`)).status, 403, "Review 'now' with marks held is still closed");
+  await json(await releaseCall(reviewFirst.id, "marks", "hide", "all"), "Hide marks");
+  assert.equal((await s1.request(`${L4}/submissions/${rf.id}/review`)).status, 403);
+
+  // 4. A scheduled release shows a countdown to the student, then opens by itself.
+  const soon = new Date(Date.now() + 6000).toISOString();
+  const timedRelease = await create4({ marksRelease: "at", marksReleaseAt: soon }, "Round 4 scheduled", [paper4[1]]);
+  const tr = await submit4(s1, timedRelease.id, [1]);
+  assert.equal(tr.marksVisible, false); assert.equal(new Date(tr.marksReleaseAt).toISOString(), soon); assert.equal(tr.score, undefined);
+  await delay(6600);
+  assert.equal((await mineOf(s1, timedRelease.id)).marksVisible, true); assert.equal((await mineOf(s1, timedRelease.id)).score, 100);
+
+  // 5. Limited access: only the chosen students see it; everyone else gets the 404 of a nonexistent item.
+  const limited = await create4({ audience: "limited", audienceUserIds: [s1.userId, s2.userId], marksRelease: "now" }, "Round 4 limited", [paper4[1]]);
+  const sees = async (person, id) => (await json(await person.request(L4), "List")).assignments.some((entry) => entry.id === id);
+  assert(await sees(s1, limited.id)); assert(!(await sees(s3, limited.id)));
+  const same = async (request) => `${request.status} ${await request.text()}`;
+  const ghost = randomUUID();
+  assert.equal(await same(await s3.request(`${L4}/assignments/${limited.id}/start`, { body: {} })), await same(await s3.request(`${L4}/assignments/${ghost}/start`, { body: {} })));
+  assert.equal(await same(await s3.request(`${L4}/assignments/${limited.id}/submit`, { body: { answers: [1] } })), await same(await s3.request(`${L4}/assignments/${ghost}/submit`, { body: { answers: [1] } })));
+  const limitedSub = await submit4(s1, limited.id, [1]);
+  assert.equal(await same(await s3.request(`${L4}/submissions/${limitedSub.id}/review`)), await same(await s3.request(`${L4}/submissions/${ghost}/review`)));
+  assert.equal((await teacher(`${A4}/assignments/${limited.id}/audience`, { body: { add: [s5.userId] } })).status, 422, "A second-year student cannot join a first-year assessment");
+  await json(await teacher(`${A4}/assignments/${limited.id}/audience`, { body: { add: [s3.userId] } }), "Add a student");
+  assert(await sees(s3, limited.id));
+  await json(await teacher(`${A4}/assignments/${limited.id}/audience`, { body: { remove: [s3.userId] } }), "Remove the student again");
+  assert(!(await sees(s3, limited.id)));
+  assert.equal((await teacher(`${A4}/students?year=2&q=${encodeURIComponent(s1.publicId)}`)).status, 200);
+  assert.deepEqual((await json(await teacher(`${A4}/students?year=2&q=${encodeURIComponent(s1.publicId)}`), "Picker, other year")).students, [], "The picker is filtered by year");
+  assert.equal((await s1.request(`${A4}/students?year=1`)).status, 403, "Students cannot use the picker");
+  // Retake: a limited copy with a new deadline, linked to the original; both attempts stay on the student summary.
+  const due = new Date(Date.now() + 5 * 86_400_000).toISOString();
+  assert.equal((await teacher(`${A4}/assignments/${held.id}/retake`, { body: { userIds: [s2.userId], dueAt: new Date(Date.now() - 1000).toISOString() } })).status, 422, "A retake deadline must be in the future");
+  const retake = (await json(await teacher(`${A4}/assignments/${held.id}/retake`, { body: { userIds: [s2.userId, s3.userId], dueAt: due, durationMinutes: 20, publish: true } }), "Retake", [201])).assignment;
+  assert.equal(retake.retakeOf, held.id); assert.equal(retake.audience, "limited"); assert.equal(retake.audienceCount, 2); assert.equal(retake.title.en, "Round 4 unit test (retake)");
+  assert(await sees(s2, retake.id) && await sees(s3, retake.id) && !(await sees(s1, retake.id)));
+  const summaryRows = (await json(await teacher(`${api}/admin/students/${encodeURIComponent(s2.publicId)}/summary`), "Summary")).assessments.rows;
+  assert(summaryRows.some((entry) => entry.assignmentId === held.id) && summaryRows.some((entry) => entry.assignmentId === retake.id && entry.retakeOf === held.id), "Both attempts are on the student summary");
+
+  // 6. Exam-integrity counters: stored (clamped, max kept) and delivered to the teacher only.
+  const integrity = await create4({ marksRelease: "now" }, "Round 4 integrity", [paper4[1]]);
+  const i1 = await submit4(s1, integrity.id, [1], { focusLeaves: 3, focusAwayMs: 80_000, copyAttempts: 2 });
+  const i2 = await submit4(s2, integrity.id, [1], { focusLeaves: -5, focusAwayMs: 1e15, copyAttempts: 99_999 });
+  assert.equal((await s3.request(`${L4}/assignments/${integrity.id}/submit`, { body: { answers: [1], focusLeaves: "many" } })).status, 422);
+  const rows4 = await teacherRows4(integrity.id);
+  const r1 = rows4.find((row) => row.id === i1.id), r2 = rows4.find((row) => row.id === i2.id);
+  assert.deepEqual([r1.focusLeaves, r1.focusAwayMs, r1.copyAttempts], [3, 80_000, 2]);
+  assert.equal(r2.focusLeaves, 0); assert(r2.focusAwayMs > 0 && r2.focusAwayMs <= 86_400_000); assert.equal(r2.copyAttempts, 1000);
+  await submit4(s1, integrity.id, [1], { focusLeaves: 1, focusAwayMs: 5, copyAttempts: 0 });
+  assert.deepEqual((({ focusLeaves, focusAwayMs, copyAttempts }) => [focusLeaves, focusAwayMs, copyAttempts])((await teacherRows4(integrity.id)).find((row) => row.id === i1.id)), [3, 80_000, 2], "A replay never lowers the counters");
+  const studentText = JSON.stringify([await (await s1.request(L4)).json(), i1, review]);
+  assert(!/focusLeaves|focusAwayMs|copyAttempts/.test(studentText), "The counters never reach a student");
+
+  // 7. Accept for everyone, then take one wording back out: everybody is re-marked, overrides survive, the last wording stays.
+  const qs = [{ kind: "complete", prompt: "She ...... to school.", accepted: ["goes", "go"], marks: 1 }, { kind: "novel", prompt: "Hero?", marks: 2 }];
+  const unacc = await create4({ marksRelease: "now" }, "Round 4 unaccept", qs);
+  const u1 = await submit4(s1, unacc.id, ["walks", "x"]), u2 = await submit4(s2, unacc.id, ["goes", "y"]);
+  await json(await teacher(`${A4}/submissions/${u2.id}/override`, { body: { key: "0", marks: 0 } }), "Override the second student to 0");
+  await json(await teacher(`${A4}/assignments/${unacc.id}/accept-answer`, { body: { submissionId: u1.id, index: 0 } }), "Accept 'walks'");
+  const removal = (index, wording, dryRun = false) => teacher(`${A4}/assignments/${unacc.id}/unaccept-answer`, { body: { index, wording, dryRun } });
+  assert.equal((await json(await removal(0, "walks", true), "Dry run")).changed, 1);
+  assert((await json(await teacher(A4), "List")).assignments.find((entry) => entry.id === unacc.id).questions[0].accepted.includes("walks"), "A dry run writes nothing");
+  const done = await json(await removal(0, "WALKS"), "Remove 'walks'");
+  assert.deepEqual(done.assignment.questions[0].accepted, ["goes", "go"]);
+  assert.equal(done.submissions.find((row) => row.id === u1.id).autoDetail[0], 0);
+  assert.equal(done.submissions.find((row) => row.id === u2.id).autoDetail[0], 0, "The teacher's override of 0 is kept");
+  assert.equal((await removal(0, "never accepted")).status, 404);
+  assert.equal((await removal(1, "x")).status, 422, "A hand-marked question has nothing to take out");
+  assert.equal((await removal(9, "x")).status, 422, "A question that does not exist");
+  await json(await removal(0, "go"), "Remove 'go'");
+  assert.equal((await removal(0, "goes")).status, 409, "The last accepted wording stays");
+  assert.equal((await s1.request(`${A4}/assignments/${unacc.id}/unaccept-answer`, { body: { index: 0, wording: "goes", dryRun: true } })).status, 403);
+  round3.s5 = s5;
+  console.log("PASS round 4 results: held by default, release to marked / selected / hide, review with and without answers, countdown, limited access, retake, integrity counters, unaccept");
 }
 
 const teacherLessonsPath = `${api}/admin/media/lessons`;
@@ -1685,6 +1857,37 @@ if (sql) {
 }
 console.log("PASS deleting a lesson purges its materials");
 
+// Round 4 (decision Q6): a small picture is enlarged with a high-quality kernel to about 2000 px on the long side BEFORE the
+// stamp is drawn, and the student's copy still carries no email. Metadata stays stripped.
+{
+  const gradient = (width, height) => {
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
+    const stride = width * 3 + 1, raw = Buffer.alloc(stride * height);
+    for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) { const at = y * stride + 1 + x * 3; raw[at] = x % 256; raw[at + 1] = y % 256; raw[at + 2] = 128; }
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk("IHDR", header),
+      pngChunk("tEXt", Buffer.from("Comment\0SECRETGPS-48.8566N", "latin1")), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", Buffer.alloc(0))]);
+  };
+  const dimensions = (buffer) => ({ width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) });
+  const small = gradient(400, 300);
+  const picture = (await json(await putFile(teacher, seedLessonId, small, "image/png", "titleEn=Small%20picture"), "Upload a 400x300 picture", [201])).material;
+  try {
+    const copy = await bytes(await student(materialUrl(seedLessonId, picture.id, "?download=1")));
+    assert.deepEqual(dimensions(copy), { width: 2000, height: 1500 }, "A 400x300 picture is enlarged to 2000 px on its long side, aspect kept");
+    const viewer = await bytes(await student(materialUrl(seedLessonId, picture.id, "?viewer=1")));
+    assert.deepEqual(dimensions(viewer), { width: 2000, height: 1500 }, "The viewer copy is enlarged too");
+    const local = email.split("@")[0];
+    assert(!copy.includes(Buffer.from(email)) && !copy.includes(Buffer.from(local)) && !copy.includes("SECRETGPS"), "The enlarged copy has no email and no metadata");
+    assert(!copy.equals(small));
+    const teacherView = await bytes(await teacher(`${courseAdmin}/materials/${picture.id}/file`));
+    assert.deepEqual(dimensions(teacherView), { width: 2000, height: 1500 }, "The teacher preview is enlarged the same way");
+    assert.deepEqual(dimensions(await bytes(await teacher(`${courseAdmin}/materials/${picture.id}/file?download=1`))), { width: 400, height: 300 }, "The teacher's download stays the original");
+    console.log(`PASS image enlargement: 400x300 -> ${dimensions(copy).width}x${dimensions(copy).height} (${copy.byteLength} bytes), viewer and teacher preview alike, original download untouched, no email`);
+  } finally {
+    await sendDelete(teacher, `${courseAdmin}/materials/${picture.id}`);
+  }
+}
+
 // Leave the temporary lessons and units behind in the state the seed had them.
 for (const lessonId of [...everyLesson, otherDraft.id]) await json(await removeLesson(teacher, lessonId), "Delete a placement lesson");
 for (const unit of [unitA, unitB, unitC]) await json(await sendDelete(teacher, `${courseAdmin}/units/${unit.id}`), "Delete an empty unit");
@@ -1871,7 +2074,8 @@ for (const query of [enrollment.user.publicId, "Smoke Student", email.toUpperCas
   assert(found.some((item) => item.publicId === enrollment.user.publicId && item.email === email));
 }
 const secondYear = (await json(await teacher(`${directoryPath}?year=2&status=active`), "Filter directory by year and status")).students;
-assert.deepEqual(secondYear.map((item) => item.publicId), [manualId]);
+// Round 4 adds one paid second-year student (round3.s5, used to prove the picker and the audience are year-scoped).
+assert.deepEqual(secondYear.map((item) => item.publicId).sort(), [manualId, round3.s5.publicId].sort());
 const beforeAccess = await json(await teacher(profilePath), "Current student access");
 assert.equal(beforeAccess.student.access, "active");
 assert.equal(beforeAccess.history.length, 0, "Payment ledger and manual-access audit are independent");
